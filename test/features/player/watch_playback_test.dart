@@ -440,6 +440,124 @@ void main() {
     });
   }
 
+  // Production captured both native players acknowledging a 232.5 s seek and
+  // resuming near 250.4 s and 272.7 s respectively, on the same room revision.
+  for (final (firstLanding, retryError) in [
+    (250417, 0),
+    (272731, 22000),
+    (210000, 0),
+  ]) {
+    test(
+      'a native landing at $firstLanding ms converges after a bounded local correction',
+      () async {
+        client.current = makeRoom(position: 224484);
+        final sync = bind();
+        await player.load();
+        client.current = makeRoom(state: 'playing', position: 232538);
+        await sync.start();
+        expect(engine.seeks.single.inMilliseconds, 232538);
+        var actual = firstLanding;
+        var previousSeeks = 1;
+        var alignedTicks = 0;
+        final corrections = <int>[];
+        for (var tick = 1; tick <= 240; tick++) {
+          client.now += 250;
+          if (engine.playRequested) actual += (250 * player.state.rate).round();
+          engine.emit(
+            PlaybackSnapshot(
+              position: Duration(milliseconds: actual),
+              playing: engine.playRequested,
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          client.notifyListeners();
+          await Future<void>.delayed(Duration.zero);
+          if (engine.seeks.length != previousSeeks) {
+            expect(engine.playRequested, isFalse);
+            previousSeeks = engine.seeks.length;
+            corrections.add(tick);
+            actual = engine.seeks.last.inMilliseconds + retryError;
+          }
+          if ((actual - (232538 + tick * 250)).abs() <= 250 &&
+              engine.playRequested) {
+            alignedTicks++;
+          } else {
+            alignedTicks = 0;
+          }
+        }
+        expect(corrections, hasLength(1));
+        expect(corrections.single * 250, greaterThanOrEqualTo(3000));
+        expect(alignedTicks, greaterThanOrEqualTo(40));
+        expect(client.commands, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'a bad second landing far behind requests local recovery only once',
+    () async {
+      var reopen = 0;
+      final sync = coordinator = WatchPlaybackCoordinator(
+        client: client,
+        controller: player,
+        roomId: 'room',
+        itemId: 'movie',
+        onAlignmentFailure: () => reopen++,
+      );
+      await player.load();
+      client.current = makeRoom(state: 'playing', position: 232538);
+      await sync.start();
+      for (var i = 1; i <= 60; i++) {
+        client.now += 500;
+        engine.emit(
+          PlaybackSnapshot(
+            position: Duration(milliseconds: 190000 + i * 500),
+            playing: engine.playRequested,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        client.notifyListeners();
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(engine.seeks, hasLength(2));
+      expect(reopen, 1);
+      expect(client.commands, isEmpty);
+    },
+  );
+
+  test(
+    'a room pause overrides the local retry and its scheduled resume',
+    () async {
+      final sync = bind();
+      await player.load();
+      client.current = makeRoom(state: 'playing', position: 232538);
+      await sync.start();
+      for (var i = 1; i <= 10 && engine.seeks.length == 1; i++) {
+        client.now += 500;
+        engine.emit(
+          PlaybackSnapshot(
+            position: Duration(milliseconds: 272731 + i * 500),
+            playing: true,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        client.notifyListeners();
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(engine.seeks, hasLength(2));
+      expect(engine.playRequested, isFalse);
+      final playCalls = engine.playCalls;
+      client.update(makeRoom(state: 'paused', revision: 2, position: 175000));
+      await settle(() => engine.seeks.last == const Duration(seconds: 175));
+      client.now += 60000;
+      client.notifyListeners();
+      await settle();
+      expect(engine.playCalls, playCalls);
+      expect(engine.playRequested, isFalse);
+      expect(client.commands, isEmpty);
+    },
+  );
+
   test(
     'a held room target is applied once despite stale engine positions',
     () async {

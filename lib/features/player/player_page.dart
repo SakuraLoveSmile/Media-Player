@@ -75,7 +75,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   WatchPlaybackCoordinator? _watchCoordinator;
   bool _watchChanging = false;
   bool _watchCompletionRequested = false;
-  bool _retriedBufferedStall = false;
+  bool _retriedWatchPlayback = false;
   String? _watchShownNotice;
   PlayerController? _controller;
   bool _redirecting = false;
@@ -1801,7 +1801,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _watchCoordinator = WatchPlaybackCoordinator(
           client: _watchClient!,
           controller: controller,
-          onBufferedStall: () => unawaited(_recoverBufferedStall(controller)),
+          onBufferedStall: () => unawaited(
+            _recoverWatchPlayback(controller, '视频已有缓存，但播放进度没有前进。请重试或返回房间。'),
+          ),
+          onAlignmentFailure: () => unawaited(
+            _recoverWatchPlayback(controller, '播放器未能对齐房间进度。请重试或返回房间。'),
+          ),
           roomId: widget.watchRoomId!,
           itemId: widget.itemId,
           mediaSourceId: widget.preferredSourceId,
@@ -1877,18 +1882,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
-  Future<void> _recoverBufferedStall(PlayerController controller) async {
+  Future<void> _recoverWatchPlayback(
+    PlayerController controller,
+    String failure,
+  ) async {
     if (!mounted || _leaving || _redirecting || controller != _controller) {
       return;
     }
-    if (!_retriedBufferedStall) {
-      _retriedBufferedStall = true;
-      await _reload(recoveringStall: true);
+    if (!_retriedWatchPlayback) {
+      _retriedWatchPlayback = true;
+      await _reload(recoveringWatchPlayback: true);
       return;
     }
     await _watchCoordinator?.close();
     if (mounted && controller == _controller && !_leaving) {
-      setState(() => _fatal = '视频已有缓存，但播放进度没有前进。请重试或返回房间。');
+      setState(() => _fatal = failure);
     }
   }
 
@@ -1898,8 +1906,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// `PlaySessionId` without `Sessions/Playing/Stopped` (contract §3.6) or
   /// silence the new session. Disposing first sends that `Stopped` and frees
   /// the engine exactly once (contract §10.9 c).
-  Future<void> _reload({bool recoveringStall = false}) async {
-    if (!recoveringStall) _retriedBufferedStall = false;
+  Future<void> _reload({bool recoveringWatchPlayback = false}) async {
+    if (!recoveringWatchPlayback) _retriedWatchPlayback = false;
     _watchClient?.removeListener(_watchRoomChanged);
     _watchClient = null;
     _watchCoordinator?.removeListener(_watchNoticeChanged);

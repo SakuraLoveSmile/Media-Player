@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import '../../data/watch_together/watch_together_client.dart';
 import 'player_controller.dart';
 
+enum _DriftCorrection { idle, verifyingSeek, verifyingRetry, exhausted }
+
 /// One room-bound playback instance. Local actions request a new room revision;
 /// authoritative snapshots use a separate local path and can never echo back.
 class WatchPlaybackCoordinator extends ChangeNotifier {
@@ -15,6 +17,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     required this.itemId,
     String? mediaSourceId,
     this.onBufferedStall,
+    this.onAlignmentFailure,
     this.stallTimeout = const Duration(seconds: 15),
   }) : mediaSourceId = mediaSourceId ?? client.room?.media.mediaSourceId,
        _openedAt = client.serverNowMs,
@@ -53,6 +56,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   final String? mediaSourceId;
   final int _openedAt;
   final VoidCallback? onBufferedStall;
+  final VoidCallback? onAlignmentFailure;
   final Duration stallTimeout;
   Duration? _stallPosition;
   int _stallSince = 0;
@@ -71,7 +75,14 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   bool _lastBuffering;
   int? _applyingRevision, _heldPosition;
   bool _playRequestedWhileBuffering = false;
-  bool _correctingDrift = false;
+  // A native seek may acknowledge the target, then render a different timestamp.
+  // Keep its budget until the engine has actually advanced on the room timeline.
+  var _correction = _DriftCorrection.idle;
+  int _lastCorrectionAt = 0;
+  int _lastSeekTarget = 0;
+  int? _localResumePosition;
+  static const _landingGraceMs = 3000;
+  static const _retryLeadMs = 1000;
   int _advancesNeeded = 0;
   Duration? _observedPosition;
   String? _lastStatus;
@@ -201,7 +212,8 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       _stallPosition = null;
       _heldPosition = null;
       _playRequestedWhileBuffering = false;
-      _correctingDrift = false;
+      _correction = _DriftCorrection.idle;
+      _localResumePosition = null;
       if (state.ready) {
         await controller.applyWatchState(
           playing: false,
@@ -229,6 +241,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       return;
     }
     final playback = room.playback;
+    if (_applyingRevision != playback.revision) _localResumePosition = null;
     _applyingRevision = playback.revision;
     final target = playback.targetAt(client.serverNowMs, room.media.runTimeMs);
     final delta = target - state.position.inMilliseconds;
@@ -239,6 +252,9 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       final seek = _heldPosition != target && delta.abs() > 100;
       _stallPosition = null;
       if (_heldPosition != target) _heldPosition = null;
+      if (seek || playback.state == 'paused') {
+        _correction = _DriftCorrection.idle;
+      }
       if (seek) _observeStartOfFile = false;
       await controller.applyWatchState(
         playing: false,
@@ -260,6 +276,8 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     }
     final status = state.error != null
         ? 'error'
+        : _localResumePosition != null && target < _localResumePosition!
+        ? 'paused'
         : state.buffering
         ? 'buffering'
         : playback.state == 'waiting'
@@ -286,6 +304,13 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       );
       return;
     }
+    final resumeAt = _localResumePosition;
+    if (resumeAt != null) {
+      if (target < resumeAt) return;
+      _localResumePosition = null;
+      _stallPosition = null;
+      _waitForProgress();
+    }
     if (_needsStallCheck() && await _checkBufferedStall(playback.revision)) {
       return;
     }
@@ -306,7 +331,47 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       return;
     }
     _observeProgress();
-    if (_advancesNeeded == 0 && delta.abs() <= 250) _correctingDrift = false;
+    final nativeMs = controller.engineSnapshot.position.inMilliseconds;
+    final nativeDelta = target - nativeMs;
+    final settled =
+        _advancesNeeded == 0 &&
+        controller.engineSnapshot.playing &&
+        client.serverNowMs - _lastCorrectionAt >= _landingGraceMs;
+    if (_correction != _DriftCorrection.idle && settled) {
+      if (nativeDelta.abs() <= 250) {
+        _correction = _DriftCorrection.idle;
+      } else if (nativeDelta < -2000 ||
+          nativeMs < _lastSeekTarget - 2000 ||
+          nativeDelta > 8000) {
+        // A short refill can leave the decoder a few seconds behind even when
+        // the seek landed correctly. Keep rate correction for that case.
+        if (_correction == _DriftCorrection.verifyingSeek) {
+          final fixedTarget = playback.targetAt(
+            client.serverNowMs + _retryLeadMs,
+            room.media.runTimeMs,
+          );
+          _correction = _DriftCorrection.verifyingRetry;
+          _lastCorrectionAt = client.serverNowMs;
+          _lastSeekTarget = fixedTarget;
+          await _holdLocalUntil(fixedTarget, seek: true);
+          return;
+        }
+        if (_correction == _DriftCorrection.verifyingRetry) {
+          _correction = _DriftCorrection.exhausted;
+          final withinMedia =
+              room.media.runTimeMs <= 0 || nativeMs <= room.media.runTimeMs;
+          if (nativeDelta < 0 && nativeDelta >= -60000 && withinMedia) {
+            // Another inaccurate seek would risk moving even farther ahead.
+            // Keep the already decoded frame until the room reaches it.
+            _setNotice('本机画面超前，正在等待房间进度追上');
+            await _holdLocalUntil(nativeMs, seek: false);
+          } else {
+            onAlignmentFailure?.call();
+          }
+          return;
+        }
+      }
+    }
     // A movie can start with timestamps well above zero. Seeking backwards
     // into the gap at startup can feed the codec indefinitely without output.
     final beforeFirstSample =
@@ -314,14 +379,20 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     final hardSeek =
         delta.abs() > 2000 &&
         _advancesNeeded == 0 &&
-        !_correctingDrift &&
+        _correction == _DriftCorrection.idle &&
         !beforeFirstSample;
-    final rate = hardSeek || delta.abs() <= 250
+    final rateDelta = _correction != _DriftCorrection.idle
+        ? nativeDelta
+        : delta;
+    final rate = hardSeek || rateDelta.abs() <= 250
         ? 1.0
-        : delta > 0
+        : rateDelta > 0
         ? 1.05
         : 0.95;
     if (hardSeek) {
+      _correction = _DriftCorrection.verifyingSeek;
+      _lastCorrectionAt = client.serverNowMs;
+      _lastSeekTarget = target;
       _observeStartOfFile = false;
       _waitForProgress();
     }
@@ -331,7 +402,17 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       rate: rate,
       seek: hardSeek,
     );
-    if (hardSeek) _correctingDrift = true;
+  }
+
+  Future<void> _holdLocalUntil(int positionMs, {required bool seek}) {
+    _localResumePosition = positionMs;
+    _stallPosition = null;
+    _waitForProgress();
+    return controller.applyWatchState(
+      playing: false,
+      position: Duration(milliseconds: positionMs),
+      seek: seek,
+    );
   }
 
   bool _needsStallCheck() {
