@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(watch_input LANGUAGES CXX)
+add_library(watch_input SHARED watch_input.cpp)
+target_compile_features(watch_input PRIVATE cxx_std_17)
+target_compile_options(watch_input PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(watch_input PRIVATE dl)

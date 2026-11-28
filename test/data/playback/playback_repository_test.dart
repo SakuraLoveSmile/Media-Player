@@ -429,6 +429,11 @@ void main() {
           ...directSource(),
           'MediaStreams': <Map<String, dynamic>>[
             <String, dynamic>{
+              'Type': 'Video',
+              'Width': 1920,
+              'Height': 1080,
+            },
+            <String, dynamic>{
               'Type': 'Subtitle',
               'Index': 9,
               'Codec': 'ass',
@@ -442,6 +447,8 @@ void main() {
 
     final plan = await lanPlayback.resolve('ts-1');
 
+    expect(plan.videoStream?.width, 1920);
+    expect(plan.copyWith().videoStream?.height, 1080);
     expect(plan.subtitles, hasLength(1));
     expect(plan.subtitles.single.index, 9);
     expect(plan.subtitles.single.isExternal, isTrue);

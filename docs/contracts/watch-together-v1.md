@@ -39,7 +39,7 @@ POST `/rooms/{roomId}/end` `{}` ->data `{ended:true}`；仅owner，发closed事�
 客户端命令 `{type:"command",requestId,revision,action:"play"|"pause"|"seek"|"changeItem",positionMs?,itemId?,mediaSourceId?}`。
 成功 `{type:"ack",requestId}` 且向全员broadcast snapshot；失败 `{type:"error",requestId,code,message}`，STALE_REVISION另发最新snapshot，不自动重发旧控制。
 所有成员均可控制，revision不等拒绝。pause冻结当前位置（可传本机positionMs，校验0..runtime）；play进入waiting；seek在暂停时保持paused，否则进入waiting；changeItem逐成员验权/同版本，核验中锁定change且提交前再查房间成员和revision；任何拒绝旧媒体继续。成功新媒体position=0进入waiting。
-状态 `{type:"status",revision,status,positionMs}`，仅当前revision参与ready与buffer；away/error可随时取消等待。加载完成且buffering=false发ready；等待名单为当前connected且status非away/error的成员，15秒超时标lagging并开始；全ready后playing锚点serverTime=now+500ms，revision+1；同版本等待名单缩减可broadcast且不递增revision。
+状态 `{type:"status",revision,status,positionMs}`，仅当前revision参与ready与buffer；away/error可随时取消等待。成员完成准备后发ready，播放器的就绪条件见下文。等待名单为当前connected且status非away/error的成员，15秒超时标lagging并开始；全ready后playing锚点serverTime=now+500ms，revision+1；同版本等待名单缩减可broadcast且不递增revision。
 持续buffering>=1500ms进入等待并回退到不超过当前房间目标的该成员position；同成员30秒内最多触发一次，其余标lagging。playing期间定期status与server心跳快照校正。
 服务端定期10分钟复核token，明确401/403移除，网络错误保留且30秒重试。限制消息32KiB、命令10/s、其他消息20/s，票据和房间受全局上限。Origin非空默认拒绝（原生无Origin），如部署需Web可显式白名单。
 
@@ -47,8 +47,10 @@ POST `/rooms/{roomId}/end` `{}` ->data `{ended:true}`；仅owner，发closed事�
 
 服务URL由用户设置，文案明确这是自己部署/信任的同步服务并会核验当前Emby会话；仅持久化服务URL、clientId、恢复roomId及server/user身份，不保存额外token/ticket。服务地址变更/登出/切服务器立即断开/清除恢复状态，不用新账号重放旧凭据；服务token不在URL或日志。
 房间页展示房间码/复制、影片/版本、成员/状态、开始放映/进入播放、换片、离开与房主kick/end。create选择电影/剧集单集及版本；支持从详情与季页单集带选片进入。新页沿AppPage/AppSection +现有ListTile/按钮，窄屏Wrap与列表换行，不更换theme。
-播放器由roomId绑定；加载就暂停并ready，服务器锚点开始。用户按钮/手势/章节跳过统一走远程command，应用远端状态调用本地无回声入口并保持正常Emby进度上报。健康播放时偏差 250ms 内用 1 倍，至 2000ms 用 0.95/1.05 调速，更大偏差可自动定位一次。缓冲时持续上报状态并保留开播意图，只在用户或房间给出固定新目标时定位。恢复后观察引擎位置连续两次前进再允许自动定位。一次自动定位后，以引擎实际推进的位置验证落点。暂停、等待和未来开播锚点保持暂停，同一固定目标只定位一次。用户倍速固定1，仅协调器内部可微调。后台/退出播放器发away+本地pause，不能暂停别人；回来对齐。房间结束/被踢/会话失效暂停并清晰提示，停止同步；不会悄悄变成个人继续播放。
+播放器由 roomId 绑定，先暂停加载，在房间约定的开播时刻开始播放。用户按钮/手势/章节跳过统一走远程command，应用远端状态调用本地无回声入口并保持正常Emby进度上报。健康播放时偏差 250ms 内用 1 倍，至 2000ms 用 0.95/1.05 调速，更大偏差可自动定位一次。缓冲时持续上报状态并保留开播意图，只在用户或房间给出固定新目标时定位。恢复后观察引擎位置连续两次前进再允许自动定位。一次自动定位后，以引擎实际推进的位置验证落点。暂停、等待和未来开播锚点保持暂停，同一固定目标只定位一次。用户倍速固定1，仅协调器内部可微调。后台/退出播放器发away+本地pause，不能暂停别人；回来对齐。房间结束/被踢/会话失效暂停并清晰提示，停止同步；不会悄悄变成个人继续播放。
 - 自动定位后至少观察 3 秒。实际输出超前房间超过 2 秒、比定位目标早超过 2 秒，或落后房间超过 8 秒时，本机最多补做一次暂停定位，目标固定在房间 1 秒后的进度。短暂缓冲造成的小幅落后沿用调速校正。补定位后仍超前且在 60 秒以内时，本机停在已解码的画面，等房间追上再播放。落点超出可等待范围或仍严重落后时，复用播放器的一次本地重开与手动重试入口。房间的新暂停、拖动和离线优先处理。
+- 房间等待时，支持画面检测的播放器先暂停加载，确认已有解码画面、定位已完成且播放位置距目标不超过 500 毫秒，再上报 ready。遇到错误落点时，每个等待版本对同一目标最多再定位一次。从零打开时接受首个可显示的时间戳。开播前的空画面和临时零进度上报 loading，避免把整个房间拖回零。晚加入的成员在实际画面对齐后恢复正常缓冲上报。
+- Android 一起看以直接播放模式打开影片、遇到媒体重定向时，先用非零字节范围确认最终资源支持随机读取。验证通过的单文件资源由应用按 64 位偏移读取，核对每段 HTTP 206 的起止位置和文件总长，经进程内回调交给 libmpv；定位与顺序读取使用同一资源。打开此输入前，先按所选视频轨的尺寸准备 Android 输出 Surface；尺寸未知时使用小的初始画面，解码器报告真实尺寸后按原机制调整。重开时显示新播放器的纹理。跨源跳转清除原认证头，缓存只在内存中保存。探测超时、资源不符合条件或原生回调不可用时沿用原播放计划。
 - 从头打开时复用已传给引擎的固定目标。若媒体的首个有效时间戳大于零，起播期间避免为校时倒跳到首个采样前。房间进度到达该位置后恢复通常的校时。
 - 房间正在播放且本机前台连续 15 秒没有实际进度时，检查引擎本地缓存。已有至少 3 秒数据则以最新房间位置重新打开一次播放器；重新打开后同样卡住时显示重试入口。手动重试或换片后可重新恢复。切后台、房间暂停和网络仍在取首批数据均保留原有行为。
 换片统一先服务端changeItem，收到新media后当前一起看播放器重建并关闭旧会话；自动下一集通过room changeItem一次提交，不能各端独立导航。局域网视频不转码、每人原有进度上报均保留。

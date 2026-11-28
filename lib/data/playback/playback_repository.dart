@@ -6,6 +6,7 @@ import '../api/emby_headers.dart';
 import '../auth/api_session.dart';
 import '../models/json_read.dart';
 import '../models/media_source.dart';
+import '../models/media_stream.dart';
 import '../models/playback_plan.dart';
 import '../models/resolved_endpoint.dart';
 import 'direct_play_probe.dart';
@@ -207,6 +208,9 @@ class PlaybackRepository implements PlaybackService {
       // B5-6 will report the gap instead (contract §3.6).
       playSessionId: source.playSessionId ?? '',
       startAt: startAt,
+      videoStream: source.streams
+          .where((stream) => stream.type == MediaStreamType.video)
+          .firstOrNull,
       audios: source.audios.toList(growable: false),
       subtitles: source.subtitles.toList(growable: false),
     );

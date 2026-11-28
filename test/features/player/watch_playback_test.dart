@@ -129,7 +129,17 @@ class RoomEngine extends FakePlaybackEngine implements PausedOpenEngine {
 
 // Cap unexpected repeated applications so a regression fails with evidence
 // instead of starving the test runner's event queue indefinitely.
+class StartupFrameProbe implements WatchFrameProbe {
+  Duration? frame;
+  Completer<Duration?>? pending;
+  @override
+  Future<Duration?> readWatchFramePosition() async => pending?.future ?? frame;
+}
+
 class BoundedWatchPlayer extends PlayerController {
+  @override
+  WatchFrameProbe? watchFrameProbe;
+
   BoundedWatchPlayer({
     required super.itemId,
     required super.library,
@@ -270,6 +280,116 @@ void main() {
       expect(client.commands, isEmpty);
     },
   );
+
+  test('a target acknowledged before decoded output stays loading', () async {
+    final probe = StartupFrameProbe();
+    player.watchFrameProbe = probe;
+    client.current = makeRoom(state: 'waiting', position: 224484);
+    final sync = bind();
+    await player.load();
+    await sync.start();
+    expect(client.statuses.last.status, 'loading');
+    expect(engine.seeks, isEmpty);
+    probe.frame = const Duration(milliseconds: 248749);
+    client.notifyListeners();
+    await settle(() => engine.seeks.isNotEmpty);
+    client.notifyListeners();
+    await settle();
+    expect(engine.seeks, [const Duration(milliseconds: 224484)]);
+    expect(client.statuses.map((s) => s.status), isNot(contains('ready')));
+    probe.frame = const Duration(milliseconds: 224480);
+    client.notifyListeners();
+    await settle(() => client.statuses.last.status == 'ready');
+    expect(engine.playCalls, 0);
+    expect(client.commands, isEmpty);
+  });
+
+  test(
+    'a decoded jump on release gets a single local paused correction',
+    () async {
+      final probe = StartupFrameProbe()..frame = const Duration(seconds: 10);
+      player.watchFrameProbe = probe;
+      client.current = makeRoom(state: 'waiting');
+      final sync = bind();
+      await player.load();
+      await sync.start();
+      expect(client.statuses.last.status, 'ready');
+      client.update(makeRoom(state: 'playing', revision: 2));
+      await settle(() => engine.playRequested);
+      client.now += 500;
+      probe.frame = const Duration(seconds: 33);
+      engine.emit(PlaybackSnapshot(position: probe.frame!, playing: true));
+      client.notifyListeners();
+      await settle(() => engine.seeks.isNotEmpty);
+      expect(engine.playRequested, isFalse);
+      expect(engine.seeks.single, const Duration(milliseconds: 11500));
+      client.notifyListeners();
+      await settle();
+      expect(engine.seeks, hasLength(1));
+      expect(client.commands, isEmpty);
+    },
+  );
+
+  test('a stale frame read cannot report ready after a newer pause', () async {
+    final probe = StartupFrameProbe()..pending = Completer<Duration?>();
+    player.watchFrameProbe = probe;
+    client.current = makeRoom(state: 'waiting');
+    final sync = bind();
+    await player.load();
+    final checking = sync.start();
+    await settle();
+    client.update(makeRoom(state: 'paused', revision: 2));
+    probe.pending!.complete(const Duration(seconds: 10));
+    await checking;
+    expect(client.statuses.map((s) => s.status), isNot(contains('ready')));
+    expect(engine.playCalls, 0);
+  });
+
+  test(
+    'an empty decoder at the start deadline cannot rewind the room',
+    () async {
+      player.watchFrameProbe = StartupFrameProbe();
+      client.current = makeRoom(state: 'waiting', position: 223313);
+      final sync = bind();
+      await player.load();
+      await sync.start();
+      engine.emit(const PlaybackSnapshot(buffering: true));
+      await settle(() => player.state.buffering);
+      client.now += 15000;
+      client.update(
+        makeRoom(
+          state: 'playing',
+          position: 223313,
+          revision: 2,
+          anchor: client.now,
+        ),
+      );
+      await settle(() => engine.playRequested);
+      expect(client.statuses.last.status, 'loading');
+      expect(
+        client.statuses.where(
+          (s) => s.status == 'buffering' && s.position == 0,
+        ),
+        isEmpty,
+      );
+      expect(client.commands, isEmpty);
+    },
+  );
+
+  test('a late join reports a real refill after its first aligned frame', () async {
+    final probe = StartupFrameProbe()..frame = const Duration(seconds: 40);
+    player.watchFrameProbe = probe;
+    client.now += 30000;
+    client.current = makeRoom(state: 'playing');
+    final sync = bind();
+    await player.load();
+    engine.emit(PlaybackSnapshot(position: probe.frame!, playing: true));
+    await settle(() => player.state.playing);
+    await sync.start();
+    engine.emit(PlaybackSnapshot(position: probe.frame!, buffering: true));
+    await settle(() => client.statuses.last.status != 'playing');
+    expect(client.statuses.last, (status: 'buffering', position: 40000));
+  });
 
   test('future anchors remain paused', () async {
     final sync = bind();

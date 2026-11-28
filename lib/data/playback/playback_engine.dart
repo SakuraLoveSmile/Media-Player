@@ -98,6 +98,12 @@ abstract interface class PausedOpenEngine {
   Future<void> openPaused(PlaybackPlan plan);
 }
 
+/// Samples the playback position only once the output has a decoded frame
+/// and the native seek is complete. Used during synchronized startup.
+abstract interface class WatchFrameProbe {
+  Future<Duration?> readWatchFramePosition();
+}
+
 /// What the UI renders (contract §5).
 class PlaybackSnapshot {
   const PlaybackSnapshot({

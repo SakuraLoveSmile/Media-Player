@@ -24,6 +24,7 @@ class PlaybackPlan {
     this.videoDirect,
     this.audioTranscoded = false,
     this.transcodingReasons = const <String>[],
+    this.videoStream,
     this.audios = const <MediaStream>[],
     this.subtitles = const <MediaStream>[],
   });
@@ -54,6 +55,9 @@ class PlaybackPlan {
   /// Populated only when the server names a reason; the field name is still
   /// unverified (contract §3.4).
   final List<String> transcodingReasons;
+
+  /// Negotiated video track, including dimensions when the source supplies them.
+  final MediaStream? videoStream;
 
   /// Audio streams of the negotiated source, in server order (S5). The
   /// in-playback track panel and language auto-match follow this list.
@@ -87,6 +91,7 @@ class PlaybackPlan {
     bool? videoDirect,
     bool? audioTranscoded,
     List<String>? transcodingReasons,
+    MediaStream? videoStream,
     List<MediaStream>? audios,
     List<MediaStream>? subtitles,
   }) {
@@ -102,6 +107,7 @@ class PlaybackPlan {
       videoDirect: videoDirect ?? this.videoDirect,
       audioTranscoded: audioTranscoded ?? this.audioTranscoded,
       transcodingReasons: transcodingReasons ?? this.transcodingReasons,
+      videoStream: videoStream ?? this.videoStream,
       audios: audios ?? this.audios,
       subtitles: subtitles ?? this.subtitles,
     );

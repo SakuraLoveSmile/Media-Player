@@ -14,6 +14,12 @@ android {
     // Flutter's value: only the compile-time API surface moves.
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     compileOptions {
         // flutter_local_notifications 23 uses java.time behind a compatibility
@@ -79,6 +85,7 @@ android {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    testImplementation("junit:junit:4.13.2")
 }
 
 kotlin {

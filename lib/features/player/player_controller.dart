@@ -399,6 +399,8 @@ class PlayerController extends ChangeNotifier {
 
   /// The engine observation, independent of a room seek's requested position.
   PlaybackSnapshot get engineSnapshot => _engine.snapshot;
+  WatchFrameProbe? get watchFrameProbe =>
+      _engine is WatchFrameProbe ? _engine as WatchFrameProbe : null;
 
   /// Installed before load so a room never briefly uses personal resume state.
   void enableWatchTogether({
@@ -747,6 +749,10 @@ class PlayerController extends ChangeNotifier {
         if (engine is! PausedOpenEngine) {
           throw StateError('当前播放引擎不支持一起看暂停加载');
         }
+        // Set the decoder and filters before acquiring the fixed start frame.
+        // Reconfiguring them after open may invalidate a paused frame.
+        await _applyEngineSettings();
+        if (_disposed || _stopped) return;
         _userPaused = true;
         await (engine as PausedOpenEngine).openPaused(plan);
       } else {
@@ -757,7 +763,7 @@ class PlayerController extends ChangeNotifier {
       if (_disposed || _stopped) return;
       // S13 / S16: hardware decoding, volume ceiling and cache sizing are
       // engine properties, so they apply once the player is open.
-      await _applyEngineSettings();
+      if (!watchSynchronized) await _applyEngineSettings();
       if (_disposed || _stopped) return;
       _set(
         _state.copyWith(

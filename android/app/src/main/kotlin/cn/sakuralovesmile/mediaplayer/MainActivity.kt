@@ -8,8 +8,17 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var watchStreams: WatchMediaStreams? = null
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        watchStreams?.close()
+        watchStreams = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        watchStreams = WatchMediaStreams(flutterEngine.dartExecutor.binaryMessenger)
         // S18: Android picture-in-picture. The Dart side lives in
         // core/device/pip.dart (MethodChannelPipController); the manifest
         // declares supportsPictureInPicture and the configChanges keep the

@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/playback_plan.dart';
 import 'playback_engine.dart';
+import 'watch_media_redirect.dart';
 
 /// Dev-only engine diagnostics (same flag as the session reporter); track
 /// titles/ids carry no credentials.
@@ -17,7 +20,11 @@ const bool _kTrace = bool.fromEnvironment('PLAYBACK_TRACE');
 /// This is the only file allowed to mention media_kit types: `tool/
 /// check_layering.sh` keeps them out of `lib/features` (§10.9 b).
 class MediaKitEngine
-    implements PlaybackEngine, MpvConfigEngine, PausedOpenEngine {
+    implements
+        PlaybackEngine,
+        MpvConfigEngine,
+        PausedOpenEngine,
+        WatchFrameProbe {
   MediaKitEngine() {
     // Same wiring as the verified M0 spike (spike/windows_smoke). libass must
     // be on: media_kit ties `sub-ass` AND `sub-visibility` to it, so the
@@ -56,6 +63,9 @@ class MediaKitEngine
     if (_kTrace) {
       _subscriptions.add(
         _player.stream.log.listen((log) {
+          // A watch redirect may carry an opaque CDN signature anywhere in
+          // its URL, including the path.
+          if (_openingWatchMedia) return;
           // mpv lines can embed the media URL with its token (contract §10.6).
           final text = log.text.replaceAll(
             RegExp(r'(api_key|token)=[^&\s]+'),
@@ -75,6 +85,13 @@ class MediaKitEngine
 
   PlaybackSnapshot _snapshot = const PlaybackSnapshot();
   bool _disposed = false;
+  bool _openingWatchMedia = false;
+  static const _watchStreams = MethodChannel('media_player/watch_stream');
+  static const _androidVideo = MethodChannel(
+    'com.alexmercerind/media_kit_video',
+  );
+  int? _watchSource;
+  Future<void> _pendingOpen = Future<void>.value();
 
   @override
   Stream<PlaybackSnapshot> get state => _states.stream;
@@ -83,12 +100,167 @@ class MediaKitEngine
   PlaybackSnapshot get snapshot => _snapshot;
 
   @override
-  Future<void> open(PlaybackPlan plan) => _open(plan, play: true);
+  Future<void> open(PlaybackPlan plan) =>
+      _queueOpen(() => _open(plan, play: true));
 
   @override
-  Future<void> openPaused(PlaybackPlan plan) => _open(plan, play: false);
+  Future<void> openPaused(PlaybackPlan plan) =>
+      _queueOpen(() => _openPaused(plan));
+
+  // A platform-channel registration borrows the native player's handle.
+  // Complete outstanding opens before releasing that handle on dispose.
+  Future<void> _queueOpen(Future<void> Function() action) {
+    final next = _pendingOpen.then<void>((_) async {
+      if (!_disposed) await action();
+    });
+    _pendingOpen = next.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return next;
+  }
+
+  Future<void> _openPaused(PlaybackPlan plan) async {
+    _openingWatchMedia = true;
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      if (defaultTargetPlatform == TargetPlatform.android &&
+          plan.mode == PlaybackMode.direct) {
+        final nativeAgent = await platform.getProperty('user-agent');
+        final agent = nativeAgent.isEmpty ? 'MediaPlayer' : nativeAgent;
+        final resolved = await resolveWatchMediaRedirect(
+          plan,
+          userAgent: agent,
+        );
+        if (_disposed) return;
+        if (resolved != null) {
+          final source = await _watchStreams.invokeMethod<int>('open', {
+            'handle': await platform.handle,
+            'url': resolved.plan.url,
+            'headers': resolved.plan.headers,
+            'agent': agent,
+            'length': resolved.length,
+          });
+          if (source != null) {
+            if (_disposed) {
+              await _watchStreams.invokeMethod<void>('close', source);
+              return;
+            }
+            final previous = _watchSource;
+            _watchSource = source;
+            if (previous != null) {
+              await _watchStreams.invokeMethod<void>('close', previous);
+            }
+            await _openWatchStream(platform, source, plan);
+            return;
+          }
+        }
+      }
+      // Keep high-resolution seeks, but let the decoder discard preroll
+      // frames before the requested timestamp on long GOPs.
+      await platform.setProperty('hr-seek-framedrop', 'yes');
+    }
+    await _open(plan, play: false);
+  }
+
+  Future<void> _openWatchStream(
+    NativePlayer platform,
+    int source,
+    PlaybackPlan plan,
+  ) async {
+    // Custom mpv streams must be opened directly. A playlist file cannot
+    // delegate access to an application-owned stream.
+    await _player.stop();
+    if (_disposed) return;
+    await _prepareWatchSurface(platform, plan);
+    if (_disposed) return;
+    _snapshot = const PlaybackSnapshot();
+    _emit();
+    await platform.setProperty('hr-seek-framedrop', 'yes');
+    await platform.setProperty('pause', 'yes');
+    await platform.setProperty(
+      'start',
+      (plan.startAt.inMicroseconds / 1000000).toStringAsFixed(3),
+    );
+    await platform.command([
+      'loadfile',
+      'watchmedia$source://video',
+      'replace',
+    ]);
+  }
+
+  // media_kit_video 2.0.1 normally sizes the Android Surface from decoded
+  // videoParams. Some hardware decoders cannot produce that first frame
+  // without a Surface. Let the plugin own the texture and bind its window
+  // before loadfile. Its usual resize callback handles the actual format.
+  Future<void> _prepareWatchSurface(
+    NativePlayer player,
+    PlaybackPlan plan,
+  ) async {
+    final output = await _controller.platform.future;
+    if (_disposed || output.id.value != null) return;
+    final width = plan.videoStream?.width ?? 0;
+    final height = plan.videoStream?.height ?? 0;
+    final knownSize =
+        width > 0 && height > 0 && width <= 4096 && height <= 4096;
+    try {
+      await _androidVideo.invokeMethod<void>(
+        'VideoOutputManager.SetSurfaceSize',
+        {
+          'handle': (await player.handle).toString(),
+          'width': knownSize ? width.toString() : '16',
+          'height': knownSize ? height.toString() : '16',
+        },
+      );
+    } on MissingPluginException {
+      return;
+    }
+    final clock = Stopwatch()..start();
+    while (!_disposed && clock.elapsedMilliseconds < 1000) {
+      if (output.id.value != null && await player.getProperty('vo') == 'gpu') {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  @override
+  Future<Duration?> readWatchFramePosition() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) {
+      return _snapshot.videoWidth > 0 && !_snapshot.buffering
+          ? _snapshot.position
+          : null;
+    }
+    // time-pos can echo the requested target before a frame exists. The
+    // interlaced flag is available for both progressive and interlaced
+    // frames, and mpv reads it from the video output's current frame.
+    final values = await Future.wait([
+      platform.getProperty('video-frame-info/interlaced'),
+      platform.getProperty('current-vo'),
+      platform.getProperty('time-pos'),
+      platform.getProperty('seeking'),
+    ]);
+    final seconds = double.tryParse(values[2]);
+    if (values[0].isEmpty ||
+        values[1].isEmpty ||
+        values[1] == 'null' ||
+        values[3] != 'no' ||
+        seconds == null ||
+        !seconds.isFinite) {
+      return null;
+    }
+    return Duration(milliseconds: (seconds * 1000).round());
+  }
 
   Future<void> _open(PlaybackPlan plan, {required bool play}) async {
+    final previous = _watchSource;
+    if (previous != null) {
+      _watchSource = null;
+      await _watchStreams.invokeMethod<void>('close', previous);
+      final platform = _player.platform;
+      if (platform is NativePlayer) await platform.setProperty('start', 'none');
+    }
     // Resume through `Media.start` rather than open-then-seek: mpv applies
     // `start` while loading, so no seek can race the demuxer (contract §10.9 d).
     final media = Media(
@@ -313,6 +485,7 @@ class MediaKitEngine
 
   @override
   Widget createSurface() => Video(
+    key: ObjectKey(_controller),
     controller: _controller,
     // S79: media_kit's Video mounts its own Material controls by default, and
     // they draw a CircularProgressIndicator whenever the stream buffers. The
@@ -460,12 +633,20 @@ class MediaKitEngine
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    await _pendingOpen;
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
     _subscriptions.clear();
     await _states.close();
-    await _player.dispose();
+    try {
+      await _player.dispose();
+    } finally {
+      final source = _watchSource;
+      if (source != null) {
+        await _watchStreams.invokeMethod<void>('close', source);
+      }
+    }
   }
 
   void _bind<T>(

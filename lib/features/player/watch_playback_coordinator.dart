@@ -81,6 +81,9 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   int _lastCorrectionAt = 0;
   int _lastSeekTarget = 0;
   int? _localResumePosition;
+  int? _preparedSeekTarget;
+  bool _hasStartupFrame = false;
+  bool _verifyStartup = true;
   static const _landingGraceMs = 3000;
   static const _retryLeadMs = 1000;
   int _advancesNeeded = 0;
@@ -241,7 +244,10 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       return;
     }
     final playback = room.playback;
-    if (_applyingRevision != playback.revision) _localResumePosition = null;
+    if (_applyingRevision != playback.revision) {
+      _localResumePosition = null;
+      _preparedSeekTarget = null;
+    }
     _applyingRevision = playback.revision;
     final target = playback.targetAt(client.serverNowMs, room.media.runTimeMs);
     final delta = target - state.position.inMilliseconds;
@@ -274,12 +280,79 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       state = controller.state;
       if (!state.ready) return;
     }
+    final probe = controller.watchFrameProbe;
+    final preparing = playback.state == 'waiting' && probe != null;
+    final verifyPlaying =
+        probe != null &&
+        _verifyStartup &&
+        !hold &&
+        _correction == _DriftCorrection.idle &&
+        client.serverNowMs - playback.serverTime < 20000;
+    Duration? frame;
+    // A late join may first render after the room's startup window. Its next
+    // refill must participate in the normal room buffering policy.
+    final needsFirstFrame = probe != null && !_hasStartupFrame && !hold;
+    if ((preparing || verifyPlaying || needsFirstFrame) &&
+        !state.buffering &&
+        state.error == null) {
+      frame = await probe.readWatchFramePosition();
+      if (_closed ||
+          !_foreground ||
+          !client.connected ||
+          client.room?.roomId != roomId ||
+          client.room?.media.itemId != itemId ||
+          client.room?.media.mediaSourceId != mediaSourceId ||
+          client.room?.playback.revision != playback.revision) {
+        return;
+      }
+      state = controller.state;
+    }
+    final atStartFrame =
+        frame != null &&
+        ((frame.inMilliseconds - target).abs() <= 500 ||
+            (_observeStartOfFile && target == 0));
+    // A paused-open snapshot can briefly return to zero while the decoder
+    // attaches. Reporting that as a playing member's buffer position would
+    // rewind the authoritative room to zero when the server waits for it.
+    if (atStartFrame ||
+        (frame != null &&
+            !hold &&
+            state.playing &&
+            (frame.inMilliseconds - target).abs() <= 2000)) {
+      _hasStartupFrame = true;
+    }
+    if (preparing &&
+        frame != null &&
+        !atStartFrame &&
+        !state.buffering &&
+        _preparedSeekTarget != target) {
+      _preparedSeekTarget = target;
+      _reportStatus(
+        'loading',
+        playback.revision,
+        state.position.inMilliseconds,
+      );
+      await controller.applyWatchState(
+        playing: false,
+        position: Duration(milliseconds: target),
+      );
+      _waitForProgress();
+      return;
+    }
     final status = state.error != null
         ? 'error'
         : _localResumePosition != null && target < _localResumePosition!
         ? 'paused'
+        : state.buffering &&
+              probe != null &&
+              (!_hasStartupFrame ||
+                  (playback.positionMs > 2000 &&
+                      state.position == Duration.zero))
+        ? 'loading'
         : state.buffering
         ? 'buffering'
+        : preparing && !atStartFrame
+        ? 'loading'
         : playback.state == 'waiting'
         ? 'ready'
         : state.completed
@@ -376,6 +449,24 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     // into the gap at startup can feed the codec indefinitely without output.
     final beforeFirstSample =
         _observeStartOfFile && delta < 0 && target < (_firstMediaPosition ?? 0);
+    // The first decoded frames can jump away after a paused open that
+    // acknowledged the correct timestamp. Repair on this device before
+    // issuing a moving seek that would restart the same decoder twice.
+    if (verifyPlaying && frame != null && state.playing && !beforeFirstSample) {
+      final distance = frame.inMilliseconds - target;
+      if (distance > 1000 || (distance < -1000 && _advancesNeeded == 0)) {
+        _verifyStartup = false;
+        final fixedTarget = playback.targetAt(
+          client.serverNowMs + _retryLeadMs,
+          room.media.runTimeMs,
+        );
+        _correction = _DriftCorrection.verifyingRetry;
+        _lastCorrectionAt = client.serverNowMs;
+        _lastSeekTarget = fixedTarget;
+        await _holdLocalUntil(fixedTarget, seek: true);
+        return;
+      }
+    }
     final hardSeek =
         delta.abs() > 2000 &&
         _advancesNeeded == 0 &&
