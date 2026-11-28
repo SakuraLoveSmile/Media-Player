@@ -535,6 +535,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             // is too short for floating pills in portrait, and this keeps them
             // tappable and independent of the auto-hide timer.
             _portraitSkipBar(controller, state),
+            if (chrome && _watchClient != null && widget.watchRoomId != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                child: WatchDanmakuButton(
+                  client: _watchClient!,
+                  roomId: widget.watchRoomId!,
+                ),
+              ),
             if (chrome) _fade(_portraitDock(controller, state)),
             // S78 rev: keep the episode information visible under the player.
             // Yamby hides it inside the title sheet, but that leaves the page
@@ -2187,6 +2195,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         data: buildAppTheme(Brightness.dark),
         child: Scaffold(
           backgroundColor: Colors.black,
+          resizeToAvoidBottomInset: widget.watchRoomId == null,
           body: SafeArea(child: _body()),
         ),
       ),
@@ -2929,7 +2938,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               Expanded(child: _progressSlider(controller, state)),
             ],
           ),
-          Row(children: <Widget>[const Spacer(), _volumeControl(controller)]),
+          Row(
+            children: <Widget>[
+              if (_watchClient != null && widget.watchRoomId != null)
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 180),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: WatchDanmakuButton(
+                        client: _watchClient!,
+                        roomId: widget.watchRoomId!,
+                      ),
+                    ),
+                  ),
+                ),
+              const Spacer(),
+              _volumeControl(controller),
+            ],
+          ),
         ],
       ),
     );

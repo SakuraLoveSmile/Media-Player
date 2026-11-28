@@ -54,7 +54,15 @@ class _ChatClient extends WatchTogetherClient {
   }
 
   @override
-  Future<void> sendChat(String text) async => deliver(text);
+  Future<void> sendChat(String text) async {
+    if (failNextSend) {
+      failNextSend = false;
+      throw const WatchTogetherException('DISCONNECTED', '连接中断');
+    }
+    deliver(text);
+  }
+
+  bool failNextSend = false;
   @override
   void dispose() {
     unawaited(incoming.close());
@@ -63,6 +71,37 @@ class _ChatClient extends WatchTogetherClient {
 }
 
 void main() {
+  testWidgets(
+    'quick danmaku opens the keyboard and only closes after delivery',
+    (tester) async {
+      final c = _ChatClient();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WatchDanmakuButton(client: c, roomId: 'room'),
+          ),
+        ),
+      );
+      await tester.tap(find.text('发弹幕'));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(find.text('房间聊天'), findsNothing);
+      await tester.enterText(find.byType(TextField), '一句弹幕');
+      c.failNextSend = true;
+      await tester.tap(find.byTooltip('发送弹幕'));
+      await tester.pumpAndSettle();
+      expect(find.text('一句弹幕'), findsOneWidget);
+      expect(find.text('连接中断'), findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pumpAndSettle();
+      expect(c.chat.value.single.text, '一句弹幕');
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('发弹幕'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      c.dispose();
+    },
+  );
+
   testWidgets(
     'live chat arrives while paused; hidden and earlier messages stay in the transcript',
     (tester) async {

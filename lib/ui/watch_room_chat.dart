@@ -78,33 +78,8 @@ class _ChatPanel extends StatefulWidget {
 }
 
 class _ChatPanelState extends State<_ChatPanel> {
-  final input = TextEditingController();
-  bool sending = false, calling = false;
+  bool calling = false;
   String? error;
-  @override
-  void dispose() {
-    input.dispose();
-    super.dispose();
-  }
-
-  Future<void> send() async {
-    final value = input.text.trim();
-    if (sending || value.isEmpty || widget.client.room?.roomId != widget.roomId) {
-      return;
-    }
-    setState(() {
-      sending = true;
-      error = null;
-    });
-    try {
-      await widget.client.sendChat(value);
-      if (mounted && input.text.trim() == value) input.clear();
-    } catch (e) {
-      if (mounted) error = e is WatchTogetherException ? e.message : '发送失败，请重试';
-    } finally {
-      if (mounted) setState(() => sending = false);
-    }
-  }
 
   Future<void> call(Future<void> Function() action) async {
     if (calling || widget.client.room?.roomId != widget.roomId) return;
@@ -287,30 +262,7 @@ class _ChatPanelState extends State<_ChatPanel> {
                             color: Theme.of(context).colorScheme.error,
                           ),
                         ),
-                      Row(
-                        children: [
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              controller: input,
-                              enabled: c.connected,
-                              maxLength: 160,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => send(),
-                              decoration: InputDecoration(
-                                hintText: c.connected ? '发条房间弹幕' : '正在重新连接…',
-                                counterText: '',
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '发送弹幕',
-                            onPressed: sending || !c.connected ? null : send,
-                            icon: const Icon(Icons.send),
-                          ),
-                        ],
-                      ),
+                      _MessageInput(client: c, roomId: widget.roomId),
                     ],
                   );
                 },
@@ -321,6 +273,154 @@ class _ChatPanelState extends State<_ChatPanel> {
       ),
     );
   }
+}
+
+/// The player opens directly into a focused, single-line composer.
+class WatchDanmakuButton extends StatelessWidget {
+  const WatchDanmakuButton({
+    super.key,
+    required this.client,
+    required this.roomId,
+  });
+
+  final WatchTogetherClient client;
+  final String roomId;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: client,
+    builder: (context, _) {
+      final room = client.room;
+      if (room?.roomId != roomId || room?.chatEnabled != true) {
+        return const SizedBox.shrink();
+      }
+      return TextButton.icon(
+        icon: const Icon(Icons.subtitles_outlined, size: 18),
+        label: const Text('发弹幕'),
+        style: TextButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          backgroundColor: Colors.white12,
+          foregroundColor: Colors.white,
+          shape: const StadiumBorder(),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+        ),
+        onPressed: () => showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          barrierColor: Colors.black26,
+          showDragHandle: false,
+          builder: (context) => Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: SafeArea(
+              top: false,
+              child: _MessageInput(client: client, roomId: roomId, quick: true),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _MessageInput extends StatefulWidget {
+  const _MessageInput({
+    required this.client,
+    required this.roomId,
+    this.quick = false,
+  });
+  final WatchTogetherClient client;
+  final String roomId;
+  final bool quick;
+
+  @override
+  State<_MessageInput> createState() => _MessageInputState();
+}
+
+class _MessageInputState extends State<_MessageInput> {
+  final input = TextEditingController();
+  bool sending = false;
+  String? error;
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  Future<void> send() async {
+    final value = input.text.trim();
+    final client = widget.client;
+    if (sending ||
+        value.isEmpty ||
+        !client.connected ||
+        client.room?.roomId != widget.roomId) {
+      return;
+    }
+    setState(() {
+      sending = true;
+      error = null;
+    });
+    try {
+      await client.sendChat(value);
+      if (!mounted || input.text.trim() != value) return;
+      input.clear();
+      if (widget.quick && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) error = e is WatchTogetherException ? e.message : '发送失败，请重试';
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.client,
+    builder: (context, _) {
+      final inRoom = widget.client.room?.roomId == widget.roomId;
+      final enabled = inRoom && widget.client.connected;
+      final hint = !inRoom
+          ? '房间已结束'
+          : enabled
+          ? '发条房间弹幕'
+          : '正在重新连接…';
+      return Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: widget.quick ? 6 : 0,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: input,
+                autofocus: widget.quick,
+                enabled: enabled,
+                maxLength: 160,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => send(),
+                decoration: InputDecoration(
+                  hintText: hint,
+                  errorText: error,
+                  counterText: '',
+                  isDense: true,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: '发送弹幕',
+              onPressed: sending || !enabled ? null : send,
+              icon: const Icon(Icons.send),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 /// Live messages follow arrival time, including while the movie is paused.
