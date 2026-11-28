@@ -406,6 +406,26 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Taps the rate menu and picks [label] (e.g. `1.25x`).
+  Future<void> pickRate(WidgetTester tester, String label) async {
+    await tester.tap(find.byKey(const Key('player-rate-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label).last);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> captureInOptions(WidgetTester tester) async {
+    await openOptions(tester);
+    final capture = find.byKey(const Key('player-screenshot'));
+    await tester.dragUntilVisible(
+      capture.hitTestable(),
+      find.byKey(const Key('player-options-sheet')),
+      const Offset(0, -100),
+    );
+    await tester.tap(capture);
+    await tester.pumpAndSettle();
+  }
+
   /// S77: the player opens in landscape (默认横屏播放), so the portrait cases
   /// switch modes with the same control the user taps.
   Future<void> switchToPortrait(WidgetTester tester) async {
@@ -421,6 +441,7 @@ void main() {
         roomId: 'room',
         code: 'ABC123',
         capacity: 4,
+        chatEnabled: true,
         ownerMemberId: 'self',
         media: WatchMedia(
           itemId: 'item-1',
@@ -450,7 +471,12 @@ void main() {
     expect(find.text('已就绪，正在等对方…'), findsOneWidget);
     expect(find.byKey(const Key('app-loader')), findsNothing);
     expect(tester.getCenter(bar).dx, closeTo(400, 1));
+    expect(find.text('发弹幕'), findsOneWidget);
+    expect(find.text('房间聊天'), findsOneWidget);
+    expect(find.byKey(const Key('player-rate-menu')), findsNothing);
     await switchToPortrait(tester);
+    expect(find.text('发弹幕'), findsOneWidget);
+    expect(find.text('房间聊天'), findsOneWidget);
     expect(find.byKey(const Key('player-portrait')), findsOneWidget);
     expect(find.text('已就绪，正在等对方…'), findsOneWidget);
     final video = tester.getRect(find.byType(AspectRatio).first);
@@ -774,21 +800,12 @@ void main() {
       expect(video.width, 400);
       expect(video.height, closeTo(400 * 9 / 16, 0.01));
 
-      // One control layer over the video: back + title + round quick actions,
-      // the side columns and the centre transport all stay inside the box.
+      // The video holds navigation and transport. Secondary tools live below it.
       for (final String key in <String>[
         'player-back',
-        'player-top-screenshot',
-        'player-quick-aspect',
-        'player-quick-cast',
-        'player-top-subtitle',
+        'player-quick-lock',
         'player-options-menu',
         'player-orientation-toggle',
-        'player-quick-screenshot',
-        'player-quick-lock',
-        'player-rate-down',
-        'player-rate-menu',
-        'player-rate-up',
         'player-seek-back-10',
         'player-play-toggle',
         'player-seek-forward-10',
@@ -818,10 +835,7 @@ void main() {
       await switchToPortrait(tester);
 
       const List<String> keys = <String>[
-        'player-top-screenshot',
-        'player-quick-aspect',
-        'player-quick-cast',
-        'player-top-subtitle',
+        'player-quick-lock',
         'player-options-menu',
         'player-orientation-toggle',
       ];
@@ -850,16 +864,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(engine.playCalls, 1);
 
-      await tester.tap(find.byKey(const Key('player-rate-up')));
-      await tester.pumpAndSettle();
+      await pickRate(tester, '1.25x');
       expect(engine.rates.last, 1.25);
 
       await tester.tap(find.byKey(const Key('player-seek-forward-10')));
       await tester.pumpAndSettle();
       expect(engine.seeks.last, const Duration(seconds: 10));
 
-      await tester.tap(find.byKey(const Key('player-top-screenshot')));
-      await tester.pumpAndSettle();
+      await captureInOptions(tester);
       expect(engine.screenshotPaths, hasLength(1));
     });
 
@@ -958,14 +970,14 @@ void main() {
       await switchToPortrait(tester);
 
       final Rect video = tester.getRect(find.byType(AspectRatio));
-      // Row 1 floats on the video's bottom edge: prev / next / tappable title.
-      final Rect title = tester.getRect(
-        find.byKey(const Key('player-dock-title')),
+      // Movie details have one entry, next to the title below the video.
+      expect(find.byTooltip('播放详情'), findsOneWidget);
+      final details = tester.getRect(
+        find.byKey(const Key('player-portrait-details')),
       );
-      expect(title.top, greaterThan(video.top));
-      expect(title.bottom, lessThanOrEqualTo(video.bottom + 0.01));
-      expect(find.byKey(const Key('player-prev-episode')), findsOneWidget);
-      expect(find.byKey(const Key('player-next-episode')), findsOneWidget);
+      expect(details.top, greaterThanOrEqualTo(video.bottom));
+      expect(find.byKey(const Key('player-prev-episode')), findsNothing);
+      expect(find.byKey(const Key('player-next-episode')), findsNothing);
 
       // Row 2 is the black strip under the video: clock, wave bar, track and
       // subtitle entries.
@@ -975,13 +987,21 @@ void main() {
       for (final String key in <String>[
         'player-portrait-time',
         'player-progress',
-        'player-track-menu',
-        'player-subtitle-menu',
       ]) {
         expect(
           find.descendant(of: dock, matching: find.byKey(Key(key))),
           findsOneWidget,
           reason: key,
+        );
+      }
+      for (final key in [
+        'player-track-menu',
+        'player-subtitle-menu',
+        'player-rate-menu',
+      ]) {
+        expect(
+          tester.getRect(find.byKey(Key(key))).top,
+          greaterThanOrEqualTo(dockRect.bottom - 0.01),
         );
       }
       expect(find.text('00:00 / 01:30:00'), findsOneWidget);
@@ -1037,7 +1057,7 @@ void main() {
     testWidgets('the dock title opens the dark info sheet', (tester) async {
       await pumpEpisodePortrait(tester);
 
-      await tester.tap(find.byKey(const Key('player-dock-title')));
+      await tester.tap(find.byKey(const Key('player-portrait-details')));
       await tester.pumpAndSettle();
 
       final Finder sheet = find.byKey(const Key('player-info-sheet'));
@@ -1205,7 +1225,7 @@ void main() {
       );
       await switchToPortrait(tester);
 
-      await tester.tap(find.byKey(const Key('player-dock-title')));
+      await tester.tap(find.byKey(const Key('player-portrait-details')));
       await tester.pumpAndSettle();
 
       // Episodes carry no rating on Emby, so the sheet uses the series'.
@@ -1231,7 +1251,7 @@ void main() {
       expect(library.detailRequests, contains('e1'));
       expect(library.detailRequests, isNot(contains('e2')));
 
-      await tester.tap(find.byKey(const Key('player-dock-title')));
+      await tester.tap(find.byKey(const Key('player-portrait-details')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('player-episode-e2')));
       await tester.pumpAndSettle();
@@ -1532,9 +1552,7 @@ void main() {
         'player-play-toggle',
         'player-seek-back-10',
         'player-seek-forward-10',
-        'player-rate-menu',
         'player-quick-lock',
-        'player-dock-title',
       ]) {
         final Rect rect = tester.getRect(find.byKey(Key(key)));
         expect(
@@ -1544,6 +1562,10 @@ void main() {
         );
         expect(rect.right, lessThanOrEqualTo(video.right + 0.01), reason: key);
       }
+      expect(
+        tester.getCenter(find.byKey(const Key('player-rate-menu'))).dy,
+        greaterThan(video.bottom),
+      );
       // The dock stays under the video and the transport is still tappable.
       expect(
         tester.getRect(find.byKey(const Key('player-portrait-dock'))).top,
@@ -1777,36 +1799,20 @@ void main() {
     });
   });
 
-  testWidgets('speed steppers and menu drive the engine rate', (tester) async {
+  testWidgets('the toolbar rate menu drives playback at each selected speed', (
+    tester,
+  ) async {
     await pumpPlayer(tester);
     expect(find.text('1.0x'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('player-rate-up')));
-    await tester.pumpAndSettle();
-    expect(engine.rates.last, 1.25);
-    expect(find.text('1.25x'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('player-rate-down')));
-    await tester.pumpAndSettle();
-    expect(engine.rates.last, 1.0);
-
-    await tester.tap(find.byKey(const Key('player-rate-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('2.0x').last);
-    await tester.pumpAndSettle();
+    for (final rate in [1.25, 1.0, 2.0]) {
+      await pickRate(tester, '${rate}x');
+      expect(engine.rates.last, rate);
+    }
     expect(engine.rates.last, 2.0);
     expect(find.text('2.0x'), findsOneWidget);
   });
 
   const String holdCapsule = '加速中';
-
-  /// Taps the rate menu and picks [label] (e.g. `1.25x`).
-  Future<void> pickRate(WidgetTester tester, String label) async {
-    await tester.tap(find.byKey(const Key('player-rate-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(label).last);
-    await tester.pumpAndSettle();
-  }
 
   Rect gestureRect(WidgetTester tester) =>
       tester.getRect(find.byKey(const Key('player-gesture-area')));
@@ -2666,24 +2672,22 @@ void main() {
     expect(engine.seeks.last, const Duration(seconds: 60));
   });
 
-  testWidgets('the top bar offers capture and subtitles (S48)', (tester) async {
-    await pumpPlayer(tester);
-    // Both entries appear only while the landscape chrome is visible.
-
-    expect(find.byKey(const Key('player-top-screenshot')), findsOneWidget);
-    expect(find.byKey(const Key('player-top-subtitle')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('player-top-screenshot')));
-    await tester.pumpAndSettle();
-    expect(engine.screenshotPaths, hasLength(1));
-  });
-
-  testWidgets('the top subtitle entry opens the same menu (S48)', (
+  testWidgets('capture lives in More and is absent from the video overlay', (
     tester,
   ) async {
     await pumpPlayer(tester);
+    expect(find.byKey(const Key('player-top-screenshot')), findsNothing);
+    expect(find.byKey(const Key('player-quick-screenshot')), findsNothing);
+    await captureInOptions(tester);
+    expect(engine.screenshotPaths, hasLength(1));
+  });
 
-    await tester.tap(find.byKey(const Key('player-top-subtitle')));
+  testWidgets('the single subtitle button opens the subtitle menu', (
+    tester,
+  ) async {
+    await pumpPlayer(tester);
+    expect(find.byTooltip('字幕'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('player-subtitle-menu')));
     await tester.pumpAndSettle();
 
     expect(find.text('字幕样式…'), findsOneWidget);
@@ -3033,11 +3037,11 @@ void main() {
       expect(button(tester, 'player-next-episode').onPressed, isNull);
     });
 
-    testWidgets('a movie disables both episode buttons', (tester) async {
+    testWidgets('a movie omits episode navigation', (tester) async {
       await pumpPlayer(tester);
 
-      expect(button(tester, 'player-prev-episode').onPressed, isNull);
-      expect(button(tester, 'player-next-episode').onPressed, isNull);
+      expect(find.byKey(const Key('player-prev-episode')), findsNothing);
+      expect(find.byKey(const Key('player-next-episode')), findsNothing);
     });
 
     testWidgets('tapping next replaces the route with the next episode', (
@@ -3216,7 +3220,8 @@ void main() {
     );
     await pumpPlayer(tester);
 
-    await tester.tap(find.byKey(const Key('player-stats-menu')));
+    await openOptions(tester);
+    await tester.tap(find.byKey(const Key('player-stats-entry')));
     await tester.pump(); // sheet route + initState
     await tester.pump(); // first readStats completes
 

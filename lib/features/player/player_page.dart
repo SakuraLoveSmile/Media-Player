@@ -412,12 +412,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         final Widget? nextUp = chrome
             ? _portraitNextUp(controller, state)
             : null;
-        // Width the aspect box actually occupies: a tall source centers a
-        // narrower box, and the title row must not reserve room for the
-        // next-up card when that would leave it no text space.
-        final double boxWidth = naturalHeight < maxHeight
-            ? constraints.maxWidth
-            : maxHeight * aspect;
         return Column(
           key: const Key('player-portrait'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -500,13 +494,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       ),
                       if (chrome)
                         Positioned.fill(
-                          child: _fade(
-                            _portraitOverlay(
-                              controller,
-                              state,
-                              reserveRight: nextUp != null && boxWidth > 320,
-                            ),
-                          ),
+                          child: _fade(_portraitOverlay(controller, state)),
                         ),
                       // Stacked after the chrome so the card wins the taps it
                       // covers, exactly like Yamby's overlapping 接下来 card.
@@ -516,8 +504,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           bottom: AppSpacing.sm,
                           child: nextUp,
                         ),
-                      if(_watchClient!=null && widget.watchRoomId!=null && !state.locked)
-                        Positioned(left:8,top:46,child:WatchChatButton(compact:true,controlsVisible:chrome && _controlsVisible,client:_watchClient!,roomId:widget.watchRoomId!)),
                       if (widget.watchRoomId != null)
                         _watchStatusBar(chromeVisible: chrome && _controlsVisible),
                       if (state.locked)
@@ -535,15 +521,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             // is too short for floating pills in portrait, and this keeps them
             // tappable and independent of the auto-hide timer.
             _portraitSkipBar(controller, state),
-            if (chrome && _watchClient != null && widget.watchRoomId != null)
+            if (chrome) ...[
+              _fade(_portraitDock(controller, state)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-                child: WatchDanmakuButton(
-                  client: _watchClient!,
-                  roomId: widget.watchRoomId!,
-                ),
+                child: widget.watchRoomId == null
+                    ? _fade(_playbackTools(controller, state, portrait: true))
+                    : _playbackTools(controller, state, portrait: true),
               ),
-            if (chrome) _fade(_portraitDock(controller, state)),
+            ],
             // S78 rev: keep the episode information visible under the player.
             // Yamby hides it inside the title sheet, but that leaves the page
             // looking empty once the chrome fades out; viewers still expect
@@ -555,13 +541,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// The full-video control layer: top row, centre transport, screenshot/lock
-  /// column, speed column and the dock's title row on the video's bottom edge.
-  Widget _portraitOverlay(
-    PlayerController controller,
-    PlayerState state, {
-    required bool reserveRight,
-  }) {
+  /// Only the header and transport sit inside the portrait video.
+  Widget _portraitOverlay(PlayerController controller, PlayerState state) {
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -573,36 +554,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           alignment: Alignment.center,
           child: _portraitTransport(controller, state),
         ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: AppSpacing.sm),
-            child: _portraitSideButtons(controller),
-          ),
-        ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Padding(
-            padding: const EdgeInsets.only(right: AppSpacing.xs),
-            child: _portraitRateColumn(controller, state),
-          ),
-        ),
-        Align(
-          alignment: Alignment.bottomLeft,
-          child: _portraitTitleRow(
-            controller,
-            state,
-            reserveRight: reserveRight,
-          ),
-        ),
       ],
     );
   }
 
-  /// Round back button, one-line title and the round quick-action group; S77's
-  /// 横屏播放 entry stays at the far right. A tall source can make the video box
-  /// narrower than the six-entry group: the title is then dropped and the group
-  /// scales down instead of overflowing.
+  /// Navigation and screen controls share a single header.
   Widget _portraitTopBar(PlayerController controller, PlayerState state) {
     final MediaItem? item = controller.item;
     final String title = item?.seriesName?.isNotEmpty ?? false
@@ -635,10 +591,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               errorBuilder: (_, _, _) => titleText,
             ),
           );
-    final List<Widget> buttons = _portraitTopActions(controller, state);
+    final List<Widget> buttons = _headerActions(controller, portrait: true);
     const double gap = AppSpacing.xxs;
     const double button = 34;
-    const double actionsWidth = 6 * button + 5 * gap;
+    const double actionsWidth = 3 * button + 2 * gap;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.sm,
@@ -698,184 +654,71 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// The portrait top bar's round entries in Yamby's order (截图 / 画面比例 /
-  /// 投屏 / 字幕 / 更多) with S77's 横屏播放 toggle kept last.
-  List<Widget> _portraitTopActions(
-    PlayerController controller,
-    PlayerState state,
-  ) {
-    return <Widget>[
+  List<Widget> _headerActions(
+    PlayerController controller, {
+    required bool portrait,
+  }) {
+    final double size = portrait ? 34 : 40;
+    return [
       _CircleIcon(
-        dense: true,
-        key: const Key('player-top-screenshot'),
-        icon: Icons.photo_camera_outlined,
-        size: 34,
-        iconSize: 18,
-        onPressed: () => unawaited(_quickScreenshot(controller)),
-      ),
-      const SizedBox(width: AppSpacing.xxs),
-      PopupMenuButton<String>(
-        key: const Key('player-quick-aspect'),
-        tooltip: '画面比例',
-        padding: EdgeInsets.zero,
-        initialValue: state.aspectMode,
-        onSelected: (String mode) => unawaited(controller.setAspectMode(mode)),
-        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-          for (final (String mode, String label) in _quickAspects)
-            PopupMenuItem<String>(value: mode, child: Text(label)),
-        ],
-        child: _portraitSlot(
-          const Icon(Icons.aspect_ratio, color: Colors.white, size: 18),
-        ),
+        key: const Key('player-quick-lock'),
+        tooltip: '锁定界面',
+        dense: portrait,
+        size: size,
+        iconSize: 20,
+        icon: Icons.lock_outline,
+        onPressed: () {
+          controller.toggleLock();
+          setState(() => _controlsVisible = true);
+          _scheduleHide();
+        },
       ),
       const SizedBox(width: AppSpacing.xxs),
       _CircleIcon(
-        dense: true,
-        key: const Key('player-quick-cast'),
-        icon: Icons.cast,
-        size: 34,
-        iconSize: 18,
-        onPressed: () => _quickCast(controller),
-      ),
-      const SizedBox(width: AppSpacing.xxs),
-      _subtitleControl(
-        controller,
-        state,
-        key: const Key('player-top-subtitle'),
-        compact: true,
-      ),
-      const SizedBox(width: AppSpacing.xxs),
-      _CircleIcon(
-        dense: true,
         key: const Key('player-options-menu'),
+        tooltip: '更多',
+        dense: portrait,
+        size: size,
+        iconSize: 20,
         icon: Icons.more_vert,
-        size: 34,
-        iconSize: 18,
         onPressed: () => _openOptionsSheet(controller),
       ),
-      // S77: the mode toggle stays the last (extra) entry of the group.
       const SizedBox(width: AppSpacing.xxs),
       _CircleIcon(
-        dense: true,
         key: const Key('player-orientation-toggle'),
-        tooltip: '横屏播放',
-        icon: Icons.stay_current_landscape,
-        size: 34,
-        iconSize: 18,
+        tooltip: portrait ? '横屏播放' : '竖屏播放',
+        dense: portrait,
+        size: size,
+        iconSize: 20,
+        icon: portrait
+            ? Icons.stay_current_landscape
+            : Icons.stay_current_portrait,
         onPressed: _toggleOrientation,
       ),
     ];
   }
 
-  /// One 34 px circular slot for the portrait top row / popup children.
-  Widget _portraitSlot(Widget child) {
-    return Container(
-      width: 34,
-      height: 34,
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.35),
-        shape: BoxShape.circle,
-      ),
-      alignment: Alignment.center,
-      child: child,
-    );
-  }
-
-  /// Left column: screenshot and lock (Yamby's quick column).
-  Widget _portraitSideButtons(PlayerController controller) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        _CircleIcon(
-          dense: true,
-          key: const Key('player-quick-screenshot'),
-          icon: Icons.photo_camera_outlined,
-          size: 36,
-          iconSize: 20,
-          onPressed: () => unawaited(_quickScreenshot(controller)),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        _CircleIcon(
-          dense: true,
-          key: const Key('player-quick-lock'),
-          icon: Icons.lock_outline,
-          size: 36,
-          iconSize: 20,
-          onPressed: () {
-            controller.toggleLock();
-            setState(() => _controlsVisible = true);
-            _scheduleHide();
-          },
-        ),
+  Widget _rateMenu(PlayerController controller, PlayerState state) {
+    return PopupMenuButton<double>(
+      key: const Key('player-rate-menu'),
+      tooltip: '播放速度',
+      initialValue: state.rate,
+      onOpened: () => _hideTimer?.cancel(),
+      onCanceled: _restoreControlsAfterSheet,
+      onSelected: (rate) {
+        unawaited(controller.setRate(rate));
+        _restoreControlsAfterSheet();
+      },
+      itemBuilder: (_) => [
+        for (final rate in _ratePresets)
+          PopupMenuItem(value: rate, child: Text('${rate}x')),
       ],
-    );
-  }
-
-  /// Right column: − / rate / + speed stepper, vertical like Yamby.
-  Widget _portraitRateColumn(PlayerController controller, PlayerState state) {
-    final int index = _ratePresets.indexOf(state.rate);
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(AppRadii.capsule),
-      ),
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          IconButton(
-            key: const Key('player-rate-down'),
-            tooltip: '减速',
-            color: Colors.white.withValues(alpha: 0.9),
-            iconSize: 18,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            onPressed: index > 0
-                ? () => unawaited(controller.setRate(_ratePresets[index - 1]))
-                : null,
-            icon: const Icon(Icons.remove),
-          ),
-          PopupMenuButton<double>(
-            key: const Key('player-rate-menu'),
-            initialValue: state.rate,
-            tooltip: '播放速度',
-            padding: EdgeInsets.zero,
-            onSelected: (double rate) => unawaited(controller.setRate(rate)),
-            itemBuilder: (BuildContext context) => _ratePresets
-                .map(
-                  (double rate) => PopupMenuItem<double>(
-                    value: rate,
-                    child: Text('${rate}x'),
-                  ),
-                )
-                .toList(),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-              child: Text(
-                '${state.rate}x',
-                style: Theme.of(context).textTheme.labelSmall!.copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          IconButton(
-            key: const Key('player-rate-up'),
-            tooltip: '加速',
-            color: Colors.white.withValues(alpha: 0.9),
-            iconSize: 18,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            onPressed: index >= 0 && index < _ratePresets.length - 1
-                ? () => unawaited(controller.setRate(_ratePresets[index + 1]))
-                : null,
-            icon: const Icon(Icons.add),
-          ),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Text(
+          '${state.rate}x',
+          style: const TextStyle(color: Colors.white),
+        ),
       ),
     );
   }
@@ -982,69 +825,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   /// Dock row 1, half-floating on the video's bottom edge: previous / next
-  /// episode and the tappable title that opens the info sheet.
-  Widget _portraitTitleRow(
-    PlayerController controller,
-    PlayerState state, {
-    required bool reserveRight,
-  }) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.sm,
-        0,
-        reserveRight ? 168 : AppSpacing.sm,
-        AppSpacing.xs,
-      ),
-      child: Row(
-        children: <Widget>[
-          _CircleIcon(
-            dense: true,
-            key: const Key('player-prev-episode'),
-            tooltip: '上一集',
-            icon: Icons.skip_previous_rounded,
-            size: 36,
-            iconSize: 20,
-            onPressed: state.hasPrevious
-                ? () {
-                    final String? id = controller.playPrevious();
-                    if (id != null) unawaited(_goToEpisode(id));
-                  }
-                : null,
-          ),
-          const SizedBox(width: AppSpacing.xs),
-          _CircleIcon(
-            dense: true,
-            key: const Key('player-next-episode'),
-            tooltip: '下一集',
-            icon: Icons.skip_next_rounded,
-            size: 36,
-            iconSize: 20,
-            onPressed: state.hasNext
-                ? () {
-                    final String? id = controller.playNext();
-                    if (id != null) unawaited(_goToEpisode(id));
-                  }
-                : null,
-          ),
-          const Spacer(),
-          // The episode title now lives in the below-video info region, so the
-          // dock keeps only a details entry: a long title here would sit on top
-          // of the subtitle band at the video's bottom edge.
-          IconButton(
-            key: const Key('player-dock-title'),
-            tooltip: '播放详情',
-            color: Colors.white.withValues(alpha: 0.85),
-            iconSize: 20,
-            onPressed: () => _openInfoSheet(controller),
-            icon: const Icon(Icons.info_outline),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Dock row 2, on black below the video: clock, wave progress and the audio
-  /// / subtitle entries.
+  /// Keep time and seeking on a dedicated line below the portrait video.
   Widget _portraitDock(PlayerController controller, PlayerState state) {
     final Duration total = state.duration;
     final Duration shown = _dragMillis == null
@@ -1106,9 +887,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   : null,
             ),
           ),
-          const SizedBox(width: AppSpacing.xs),
-          _trackControl(controller),
-          _subtitleControl(controller, state),
         ],
       ),
     );
@@ -1464,20 +1242,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// Live decoder/render diagnostics (播放详情) for debugging.
-  Widget _statsControl(PlayerController controller) {
-    return IconButton(
-      key: const Key('player-stats-menu'),
-      tooltip: '播放详情',
-      color: Colors.white.withValues(alpha: 0.75),
-      iconSize: 20,
-      padding: const EdgeInsets.all(AppSpacing.xs),
-      constraints: const BoxConstraints(),
-      onPressed: () => _openStatsSheet(controller),
-      icon: const Icon(Icons.analytics_outlined),
-    );
-  }
-
   /// S16 lock: the only live control while the interface is locked.
   Widget _unlockControl(PlayerController controller) {
     return IconButton(
@@ -1498,17 +1262,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// Subtitle picker (B6): off plus one entry per server stream; external
   /// files are downloaded by the controller before mounting. Local files
   /// (添加本地字幕) mount directly and show as "filename（本地）".
-  Widget _subtitleControl(
-    PlayerController controller,
-    PlayerState state, {
-    Key key = const Key('player-subtitle-menu'),
-    bool compact = false,
-  }) {
+  Widget _subtitleControl(PlayerController controller, PlayerState state) {
     // PopupMenuButton drops null results, so "off" uses a sentinel value;
     // -2 opens the style sheet, -4 picks a local file, -5 re-mounts it.
     final String? localPath = state.localSubtitlePath;
     return PopupMenuButton<int>(
-      key: key,
+      key: const Key('player-subtitle-menu'),
       initialValue: localPath != null ? -5 : (state.selectedSubtitle ?? -1),
       tooltip: '字幕',
       enabled: true,
@@ -1549,35 +1308,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         const PopupMenuItem<int>(value: -4, child: Text('添加本地字幕…')),
         const PopupMenuItem<int>(value: -2, child: Text('字幕样式…')),
       ],
-      // S78: the portrait top row is a round 34 px slot like its Yamby
-      // counterparts; landscape keeps the bare icon.
-      child: compact
-          ? Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.35),
-                shape: BoxShape.circle,
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                state.selectedSubtitle != null || localPath != null
-                    ? Icons.subtitles
-                    : Icons.subtitles_outlined,
-                color: Colors.white.withValues(alpha: 0.9),
-                size: 18,
-              ),
-            )
-          : Padding(
-              padding: const EdgeInsets.all(AppSpacing.xs),
-              child: Icon(
-                state.selectedSubtitle != null || localPath != null
-                    ? Icons.subtitles
-                    : Icons.subtitles_outlined,
-                color: Colors.white.withValues(alpha: 0.75),
-                size: 20,
-              ),
-            ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xs),
+        child: Icon(
+          state.selectedSubtitle != null || localPath != null
+              ? Icons.subtitles
+              : Icons.subtitles_outlined,
+          color: Colors.white.withValues(alpha: 0.75),
+          size: 20,
+        ),
+      ),
     );
   }
 
@@ -1664,14 +1404,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         data: buildAppTheme(Brightness.dark),
         child: _OptionsSheet(
           controller: controller,
+          volumeControl:
+              _orientation == PlaybackOrientation.portrait ||
+                  MediaQuery.sizeOf(context).width < 560
+              ? StatefulBuilder(
+                  builder: (_, refresh) =>
+                      _volumeControl(controller, refresh: () => refresh(() {})),
+                )
+              : null,
           watch: _watchClient,
           roomId: widget.watchRoomId,
           onDanmakuManualMatch: () {
             Navigator.of(context).pop();
             unawaited(_openDanmakuMatchSheet(controller));
           },
-          // S78: 媒体信息 has no separate portrait button any more; the 更多
-          // sheet keeps the entry reachable there (landscape also has its own).
+          // Playback diagnostics are available from More in both orientations.
           onStats: () {
             Navigator.of(context).pop();
             _openStatsSheet(controller);
@@ -2348,18 +2095,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           ),
         if (state.ready && !state.locked) ...<Widget>[
           Positioned(
-            top: 0,
-            bottom: 0,
-            left: 0,
-            child: _fade(_landscapeLeftRail(controller)),
-          ),
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 0,
-            child: _fade(_landscapeRightRail(controller, state)),
-          ),
-          Positioned(
             bottom: 0,
             left: 0,
             right: 0,
@@ -2369,8 +2104,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           // Keep its three buttons above that decorative hit target.
           Positioned.fill(child: _fade(_landscapeTransport(controller, state))),
         ],
-        if(_watchClient!=null && widget.watchRoomId!=null && !state.locked)
-          Positioned(left:12,top:54,child:WatchChatButton(compact:true,controlsVisible:_controlsVisible,client:_watchClient!,roomId:widget.watchRoomId!)),
+        if (_watchClient != null &&
+            widget.watchRoomId != null &&
+            !state.locked &&
+            (!_controlsVisible || !state.ready))
+          Positioned(
+            left: 12,
+            top: 54,
+            child: WatchChatButton(
+              compact: true,
+              controlsVisible: false,
+              client: _watchClient!,
+              roomId: widget.watchRoomId!,
+            ),
+          ),
         if (widget.watchRoomId != null)
           _watchStatusBar(chromeVisible: !state.locked && _controlsVisible),
         // S16 lock: gestures and bars are suppressed; only unlock stays live.
@@ -2419,14 +2166,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       ],
     );
   }
-
-  static const List<(String, String)> _quickAspects = <(String, String)>[
-    ('default', '默认'),
-    ('16:9', '16:9'),
-    ('4:3', '4:3'),
-    ('2.35:1', '2.35:1'),
-    ('fill', '填充'),
-  ];
 
   SliderThemeData _playerSliderTheme() => SliderTheme.of(context).copyWith(
     activeTrackColor: Colors.white.withValues(alpha: 0.92),
@@ -2511,8 +2250,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// Volume slider shared by the landscape bar and the portrait info region.
-  Widget _volumeControl(PlayerController controller) {
+  /// Use the same volume slider in the wide toolbar or the options sheet.
+  Widget _volumeControl(PlayerController controller, {VoidCallback? refresh}) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -2531,6 +2270,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               label: '音量 ${(_volume * 100).round()}%',
               onChanged: (double next) {
                 setState(() => _volume = next);
+                refresh?.call();
                 _scheduleHide();
                 unawaited(controller.setVolume(next));
               },
@@ -2539,30 +2279,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         ),
       ],
     );
-  }
-
-  /// Screenshot from the landscape rail; reports on the player's own
-  /// ScaffoldMessenger since no sheet is open.
-  Future<void> _quickScreenshot(PlayerController controller) async {
-    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-    final String? path = await controller.takeScreenshot();
-    if (!mounted) return;
-    messenger.showSnackBar(
-      SnackBar(content: Text(path == null ? '截图失败' : '截图已保存：$path')),
-    );
-  }
-
-  /// DLNA renderer picker from the landscape header (same sheet as 播放选项).
-  void _quickCast(PlayerController controller) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (BuildContext context) => Theme(
-        data: buildAppTheme(Brightness.dark),
-        child: _CastSheet(controller: controller),
-      ),
-    ).whenComplete(_restoreControlsAfterSheet);
   }
 
   /// Landscape header (Yamby parity): translucent gradient, round back button,
@@ -2599,7 +2315,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   // S75: the landscape bar follows the same rule as portrait.
                   controller.item?.seriesName?.isNotEmpty ?? false
                       ? controller.item!.seriesName!
-                      : state.itemName,
+                      : state.productionYear == null
+                      ? state.itemName
+                      : '(${state.productionYear}) ${state.itemName}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleMedium!.copyWith(
@@ -2630,155 +2348,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               ],
             ),
           ),
-          // S77: 竖屏播放 — the landscape pin keeps the app sideways, so this
-          // is the only way back to the portrait player.
-          _CircleIcon(
-            key: const Key('player-orientation-toggle'),
-            tooltip: '竖屏播放',
-            icon: Icons.stay_current_portrait,
-            onPressed: _toggleOrientation,
-          ),
-          // S48: Yamby's top row starts with the capture shortcut.
-          _CircleIcon(
-            key: const Key('player-top-screenshot'),
-            icon: Icons.photo_camera_outlined,
-            onPressed: () => unawaited(_quickScreenshot(controller)),
-          ),
-          PopupMenuButton<String>(
-            key: const Key('player-quick-aspect'),
-            tooltip: '画面比例',
-            initialValue: state.aspectMode,
-            onSelected: (String mode) =>
-                unawaited(controller.setAspectMode(mode)),
-            itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-              for (final (String mode, String label) in _quickAspects)
-                PopupMenuItem<String>(value: mode, child: Text(label)),
-            ],
-            child: const Padding(
-              padding: EdgeInsets.all(10),
-              child: Icon(Icons.aspect_ratio, color: Colors.white, size: 22),
-            ),
-          ),
-          _CircleIcon(
-            key: const Key('player-quick-cast'),
-            icon: Icons.cast,
-            onPressed: () => _quickCast(controller),
-          ),
-          // S48: and a subtitle-list entry, matching Yamby's top bar.
-          _subtitleControl(
-            controller,
-            state,
-            key: const Key('player-top-subtitle'),
-          ),
-          _CircleIcon(
-            key: const Key('player-options-menu'),
-            icon: Icons.more_vert,
-            onPressed: () => _openOptionsSheet(controller),
-          ),
+          ..._headerActions(controller, portrait: false),
         ],
-      ),
-    );
-  }
-
-  /// Left rail: screenshot and lock (Yamby's landscape quick column).
-  Widget _landscapeLeftRail(PlayerController controller) {
-    return Padding(
-      padding: const EdgeInsets.only(left: AppSpacing.sm),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            _CircleIcon(
-              key: const Key('player-quick-screenshot'),
-              icon: Icons.photo_camera_outlined,
-              onPressed: () => unawaited(_quickScreenshot(controller)),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            _CircleIcon(
-              key: const Key('player-quick-lock'),
-              icon: Icons.lock_outline,
-              onPressed: () {
-                controller.toggleLock();
-                setState(() => _controlsVisible = true);
-                _scheduleHide();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Right rail: playback speed − / value / + (vertical like Yamby).
-  Widget _landscapeRightRail(PlayerController controller, PlayerState state) {
-    final int index = _ratePresets.indexOf(state.rate);
-    return Padding(
-      padding: const EdgeInsets.only(right: AppSpacing.sm),
-      child: Center(
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.35),
-            borderRadius: BorderRadius.circular(AppRadii.capsule),
-          ),
-          padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              IconButton(
-                key: const Key('player-rate-down'),
-                tooltip: '减速',
-                color: Colors.white.withValues(alpha: 0.9),
-                iconSize: 20,
-                onPressed: index > 0
-                    ? () =>
-                          unawaited(controller.setRate(_ratePresets[index - 1]))
-                    : null,
-                icon: const Icon(Icons.remove),
-              ),
-              PopupMenuButton<double>(
-                key: const Key('player-rate-menu'),
-                initialValue: state.rate,
-                tooltip: '播放速度',
-                onSelected: (double rate) =>
-                    unawaited(controller.setRate(rate)),
-                itemBuilder: (BuildContext context) => _ratePresets
-                    .map(
-                      (double rate) => PopupMenuItem<double>(
-                        value: rate,
-                        child: Text('${rate}x'),
-                      ),
-                    )
-                    .toList(),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.xs,
-                  ),
-                  child: Text(
-                    '${state.rate}x',
-                    style: Theme.of(context).textTheme.labelMedium!.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                key: const Key('player-rate-up'),
-                tooltip: '加速',
-                color: Colors.white.withValues(alpha: 0.9),
-                iconSize: 20,
-                onPressed: index >= 0 && index < _ratePresets.length - 1
-                    ? () =>
-                          unawaited(controller.setRate(_ratePresets[index + 1]))
-                    : null,
-                icon: const Icon(Icons.add),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2849,21 +2420,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// Bottom bar (Yamby parity): title + track/subtitle/stats entries above a
-  /// full-width seek bar, with the clock and volume underneath.
+  /// Progress spans the top of the dock; actions occupy the row beneath.
   Widget _landscapeBottomBar(PlayerController controller, PlayerState state) {
     final Duration total = state.duration;
     final Duration shown = _dragMillis == null
         ? state.position
         : Duration(milliseconds: _dragMillis!.round());
-    // S75: an episode shows `S1E4：标题` (no year prefix), a movie keeps
-    // Yamby's `(年份) 标题`.
-    final String? episode = episodeSubtitleLabel(controller.item);
-    final String title =
-        episode ??
-        (state.productionYear == null
-            ? state.itemName
-            : '(${state.productionYear}) ${state.itemName}');
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -2874,52 +2436,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       ),
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.lg,
-        AppSpacing.xxl,
-        AppSpacing.lg,
         AppSpacing.sm,
+        AppSpacing.lg,
+        AppSpacing.xs,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          // Yamby's bottom row: episode switching + title at the left, the
-          // track pickers at the right (S40).
-          Row(
-            children: <Widget>[
-              _episodeButton(
-                key: const Key('player-prev-episode'),
-                tooltip: '上一集',
-                icon: Icons.skip_previous_rounded,
-                enabled: state.hasPrevious,
-                onPressed: () {
-                  final String? id = controller.playPrevious();
-                  if (id != null) unawaited(_goToEpisode(id));
-                },
-              ),
-              _episodeButton(
-                key: const Key('player-next-episode'),
-                tooltip: '下一集',
-                icon: Icons.skip_next_rounded,
-                enabled: state.hasNext,
-                onPressed: () {
-                  final String? id = controller.playNext();
-                  if (id != null) unawaited(_goToEpisode(id));
-                },
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall!
-                      .copyWith(color: Colors.white),
-                ),
-              ),
-              _trackControl(controller),
-              _subtitleControl(controller, state),
-              _statsControl(controller),
-            ],
-          ),
           // Clock left of the full-width seek bar, like Yamby.
           Row(
             children: <Widget>[
@@ -2938,33 +2461,89 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               Expanded(child: _progressSlider(controller, state)),
             ],
           ),
-          Row(
-            children: <Widget>[
-              if (_watchClient != null && widget.watchRoomId != null)
-                Flexible(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 180),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: WatchDanmakuButton(
-                        client: _watchClient!,
-                        roomId: widget.watchRoomId!,
-                      ),
-                    ),
-                  ),
-                ),
-              const Spacer(),
-              _volumeControl(controller),
-            ],
-          ),
+          _playbackTools(controller, state, portrait: false),
         ],
       ),
     );
   }
 
-  /// Continuous play (P1): neighbor navigation flanks the play toggle. The
-  /// button stays visible but disabled when there is no such neighbor, so
-  /// movies and season edges keep a stable control layout.
+  Widget _playbackTools(
+    PlayerController controller,
+    PlayerState state, {
+    required bool portrait,
+  }) {
+    final client = _watchClient;
+    final roomId = widget.watchRoomId;
+    final roomPlayback = roomId != null;
+    return Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                if (!roomPlayback && controller.item?.type == 'Episode') ...[
+                  _episodeButton(
+                    key: const Key('player-prev-episode'),
+                    tooltip: '上一集',
+                    icon: Icons.skip_previous_rounded,
+                    enabled: state.hasPrevious,
+                    onPressed: () {
+                      final String? id = controller.playPrevious();
+                      if (id != null) unawaited(_goToEpisode(id));
+                    },
+                  ),
+                  _episodeButton(
+                    key: const Key('player-next-episode'),
+                    tooltip: '下一集',
+                    icon: Icons.skip_next_rounded,
+                    enabled: state.hasNext,
+                    onPressed: () {
+                      final String? id = controller.playNext();
+                      if (id != null) unawaited(_goToEpisode(id));
+                    },
+                  ),
+                ],
+                if (roomId != null && client != null) ...[
+                  WatchDanmakuButton(client: client, roomId: roomId),
+                  const SizedBox(width: AppSpacing.xs),
+                  WatchChatButton(
+                    compact: true,
+                    client: client,
+                    roomId: roomId,
+                  ),
+                ] else if (!roomPlayback) ...[
+                  TextButton.icon(
+                    key: const Key('player-danmaku-toggle'),
+                    onPressed: () => unawaited(controller.toggleDanmaku()),
+                    icon: Icon(
+                      state.danmakuSettings.enabled
+                          ? Icons.speaker_notes
+                          : Icons.speaker_notes_off_outlined,
+                      size: 18,
+                    ),
+                    label: const Text('弹幕'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: state.danmakuSettings.enabled
+                          ? Colors.white
+                          : Colors.white70,
+                    ),
+                  ),
+                  _rateMenu(controller, state),
+                ],
+              ],
+            ),
+          ),
+        ),
+        _trackControl(controller),
+        _subtitleControl(controller, state),
+        if (!portrait && MediaQuery.sizeOf(context).width >= 560)
+          _volumeControl(controller),
+      ],
+    );
+  }
+
+  /// Episode controls keep their positions at the beginning and end of a season.
   Widget _episodeButton({
     required Key key,
     required String tooltip,
@@ -3666,12 +3245,14 @@ class _TrackStyleSheet extends StatelessWidget {
 class _OptionsSheet extends StatelessWidget {
   const _OptionsSheet({
     required this.controller,
+    required this.volumeControl,
     this.watch,
     this.roomId,
     this.onDanmakuManualMatch,
     this.onStats,
   });
 
+  final Widget? volumeControl;
   final PlayerController controller;
   final WatchTogetherClient? watch;
   final String? roomId;
@@ -3805,6 +3386,13 @@ class _OptionsSheet extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.md),
+                if (volumeControl != null)
+                  Row(
+                    children: [
+                      Expanded(child: _sectionTitle(context, '音量')),
+                      volumeControl!,
+                    ],
+                  ),
                 _sectionTitle(context, '音量增益'),
                 const SizedBox(height: AppSpacing.sm),
                 Wrap(
