@@ -295,6 +295,7 @@ class WatchServerConfig {
 }
 
 class WatchServer {
+  static const _progressSyncIntervalMs = 30000;
   WatchServer({
     required this.verifier,
     this.config = const WatchServerConfig(),
@@ -678,6 +679,10 @@ class WatchServer {
       'positionMs': room.position,
       'serverTime': room.serverTime,
       'waitingMemberIds': room.waiting.toList(),
+      'autoSync': room.nextProgressSync != null,
+      'syncSequence': room.syncRevision == room.revision
+          ? room.syncSequence
+          : 0,
     },
     'members': room.members.values
         .map(
@@ -906,6 +911,28 @@ class WatchServer {
       }
       final action = data['action'];
       switch (action) {
+        case 'syncNow':
+          if (room.state == 'waiting' || room.changing) {
+            throw const WatchFailure('SYNC_BUSY', '正在准备放映，请稍后同步', 409);
+          }
+          // Coalesce simultaneous taps on the same timeline.
+          if (room.syncRevision != room.revision ||
+              _now() - room.lastProgressSync >= 1500) {
+            _requestProgressSync(room);
+          }
+        case 'setAutoSync':
+          if (room.owner != member.id) {
+            throw const WatchFailure('NOT_OWNER', '仅房主可修改定时同步', 403);
+          }
+          final enabled = data['enabled'];
+          if (enabled is! bool) {
+            throw const WatchFailure('INVALID_REQUEST', '开关无效');
+          }
+          if (enabled != (room.nextProgressSync != null)) {
+            room.nextProgressSync = enabled
+                ? _now() + _progressSyncIntervalMs
+                : null;
+          }
         case 'pause':
           room.position = data['positionMs'] == null
               ? _current(room)
@@ -1020,6 +1047,9 @@ class WatchServer {
     }
     room.state = 'playing';
     room.serverTime = _now() + config.leadMs;
+    if (room.nextProgressSync != null) {
+      room.nextProgressSync = room.serverTime + _progressSyncIntervalMs;
+    }
     room.revision++;
     _broadcast(room);
   }
@@ -1068,6 +1098,15 @@ class WatchServer {
     room.members.clear();
   }
 
+  void _requestProgressSync(_Room room) {
+    room.syncSequence++;
+    room.syncRevision = room.revision;
+    room.lastProgressSync = _now();
+    if (room.nextProgressSync != null) {
+      room.nextProgressSync = room.lastProgressSync + _progressSyncIntervalMs;
+    }
+  }
+
   /// Public deterministic sweep for isolated expiry and buffering tests.
   void tick() {
     if (_closed) return;
@@ -1109,6 +1148,12 @@ class WatchServer {
         }
       }
       _tryResume(room);
+      final due = room.nextProgressSync;
+      if (due != null && room.state == 'playing' && !room.changing && now >= due) {
+        _requestProgressSync(room);
+        room.lastBroadcast = now;
+        _broadcast(room);
+      }
       if (now - room.lastBroadcast >= 5000) {
         room.lastBroadcast = now;
         _broadcast(room);
@@ -1160,7 +1205,8 @@ class _Room {
       waitDeadline = 0,
       generation = 0,
       lastBroadcast = 0;
-  int? emptySince;
+  int? emptySince, nextProgressSync;
+  int syncSequence = 0, syncRevision = -1, lastProgressSync = 0;
   String state = 'paused';
   bool changing = false;
 }

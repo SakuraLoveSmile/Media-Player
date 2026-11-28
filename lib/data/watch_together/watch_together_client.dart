@@ -683,6 +683,8 @@ class WatchTogetherClient extends ChangeNotifier {
 
   Future<void> command(String action, {int? positionMs}) =>
       _sendCommand(action, {'positionMs': ?positionMs});
+  Future<void> setAutoSync(bool enabled) =>
+      _sendCommand('setAutoSync', {'enabled': enabled});
   Future<void> changeItem({required String itemId, String? mediaSourceId}) =>
       _sendCommand('changeItem', {
         'itemId': itemId,
@@ -901,6 +903,7 @@ String _message(String code) => switch (code) {
   'ITEM_FORBIDDEN' => '有成员没有权限播放此影片或版本',
   'MEDIA_SOURCE_INVALID' => '所选版本不可播放',
   'STALE_REVISION' => '房间状态已变化，请按最新状态重新操作',
+  'SYNC_BUSY' => '正在准备放映，请稍后同步',
   'NOT_OWNER' => '仅房主可以执行此操作',
   'KICKED' => '你已被移出此房间',
   'SERVER_NOT_ALLOWED' => '当前服务器与一起看服务不匹配',

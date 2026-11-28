@@ -28,12 +28,16 @@ class WatchPlayback {
     required this.positionMs,
     required this.serverTime,
     required this.waitingMemberIds,
+    this.autoSync,
+    this.syncSequence = 0,
   });
   factory WatchPlayback.fromJson(Map<String, dynamic> json) => WatchPlayback(
     revision: (json['revision'] as num).toInt(),
     state: json['state'] as String,
     positionMs: (json['positionMs'] as num).toInt(),
     serverTime: (json['serverTime'] as num).toInt(),
+    autoSync: json['autoSync'] as bool?,
+    syncSequence: (json['syncSequence'] as num?)?.toInt() ?? 0,
     waitingMemberIds: (json['waitingMemberIds'] as List<dynamic>? ?? const [])
         .cast<String>(),
   );
@@ -42,6 +46,9 @@ class WatchPlayback {
   final int positionMs;
   final int serverTime;
   final List<String> waitingMemberIds;
+  /// Null for services predating explicit progress synchronization.
+  final bool? autoSync;
+  final int syncSequence;
   int targetAt(int serverNowMs, int runtimeMs) {
     final elapsed = state == 'playing'
         ? (serverNowMs - serverTime).clamp(0, 1 << 52)

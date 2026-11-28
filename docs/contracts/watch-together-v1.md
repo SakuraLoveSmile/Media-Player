@@ -36,9 +36,11 @@ POST `/rooms/{roomId}/end` `{}` ->data `{ended:true}`；仅owner，发closed事�
 
 连接 `/socket` 无URL凭据；5秒内发 `{type:"hello",ticket,clientId}`；成功发 `{type:"snapshot",room:Room,memberId}`；新连接替换同成员旧连接(close4409)，旧票据作废。失败close4401；房间结束/被踢用closed事件与close4410。
 每5秒ping `{type:"ping",clientTime:int}` -> `{type:"pong",clientTime,serverTime}`；客户端用RTT中点估时，持续30秒无消息断开；60秒座位保留，全员断线保留300秒，房主断线60秒后转移在线成员。客户端自动重连有界退避1/2/4/8秒，4409/4410停止重连，断线本机暂停不改变房间。
-客户端命令 `{type:"command",requestId,revision,action:"play"|"pause"|"seek"|"changeItem",positionMs?,itemId?,mediaSourceId?}`。
+客户端命令 `{type:"command",requestId,revision,action:"play"|"pause"|"seek"|"changeItem"|"syncNow"|"setAutoSync",enabled?,positionMs?,itemId?,mediaSourceId?}`。
 成功 `{type:"ack",requestId}` 且向全员broadcast snapshot；失败 `{type:"error",requestId,code,message}`，STALE_REVISION另发最新snapshot，不自动重发旧控制。
 所有成员均可控制，revision不等拒绝。pause冻结当前位置（可传本机positionMs，校验0..runtime）；play进入waiting；seek在暂停时保持paused，否则进入waiting；changeItem逐成员验权/同版本，核验中锁定change且提交前再查房间成员和revision；任何拒绝旧媒体继续。成功新媒体position=0进入waiting。
+播放进度校准使用两个可选快照字段。新房间的 `playback.autoSync` 默认为 false，由房主发送 `setAutoSync` 和布尔字段 `enabled` 设置，全员可见。播放期间开启后，服务每 30 秒广播一次校准，暂停、等待、换片期间不触发。任一成员也可发送 `syncNow`；同一时间线 1.5 秒内的重复请求合并。开启定时同步时，一次新的手动校准会重新开始 30 秒计时。准备放映或换片时返回 SYNC_BUSY。校准递增 `playback.syncSequence`，保留原播放锚点、位置、播放状态和 revision；切换时间线后快照中的序号为 0，直到有新的校准。客户端每个新序号最多处理一次，已就绪且本机画面偏差超过 1 秒才重新定位，缓冲中的设备等本机就绪再处理。暂停时校准后保持暂停。房间页及播放器「更多」均提供操作。旧服务省略这两个字段，新客户端提示更新；旧客户端忽略新增字段，沿用原有校时。
+
 状态 `{type:"status",revision,status,positionMs}`，仅当前revision参与ready与buffer；away/error可随时取消等待。成员完成准备后发ready，播放器的就绪条件见下文。等待名单为当前connected且status非away/error的成员，15秒超时标lagging并开始；全ready后playing锚点serverTime=now+500ms，revision+1；同版本等待名单缩减可broadcast且不递增revision。
 持续buffering>=1500ms进入等待并回退到不超过当前房间目标的该成员position；同成员30秒内最多触发一次，其余标lagging。playing期间定期status与server心跳快照校正。
 服务端定期10分钟复核token，明确401/403移除，网络错误保留且30秒重试。限制消息32KiB、命令10/s、其他消息20/s，票据和房间受全局上限。Origin非空默认拒绝（原生无Origin），如部署需Web可显式白名单。

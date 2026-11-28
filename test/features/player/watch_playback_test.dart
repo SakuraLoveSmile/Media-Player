@@ -20,6 +20,7 @@ WatchRoom makeRoom({
   String state = 'paused',
   int position = 10000,
   int anchor = 100000,
+  int sequence = 0,
   String source = 'source',
   List<String> waiting = const [],
 }) => WatchRoom(
@@ -39,6 +40,7 @@ WatchRoom makeRoom({
     state: state,
     positionMs: position,
     serverTime: anchor,
+    syncSequence: sequence,
     waitingMemberIds: waiting,
   ),
   members: const [],
@@ -334,6 +336,48 @@ void main() {
       expect(client.commands, isEmpty);
     },
   );
+
+  test('manual check leaves aligned playback running and fixes a late frame once', () async {
+    final probe = StartupFrameProbe()..frame = const Duration(seconds: 10);
+    player.watchFrameProbe = probe;
+    client.current = makeRoom(state: 'playing');
+    final sync = bind();
+    await player.load();
+    await sync.start();
+    final pauses = engine.pauseCalls;
+    client.update(makeRoom(state: 'playing', sequence: 1));
+    await settle();
+    expect(engine.seeks, isEmpty);
+    expect(engine.pauseCalls, pauses);
+    probe.frame = const Duration(milliseconds: 8500);
+    client.update(makeRoom(state: 'playing', sequence: 2));
+    await settle(() => engine.seeks.isNotEmpty);
+    expect(engine.seeks, [const Duration(seconds: 11)]);
+    client.update(makeRoom(state: 'playing', sequence: 2));
+    await settle();
+    expect(engine.seeks, hasLength(1));
+    expect(client.commands, isEmpty);
+  });
+
+  test('paused check defers during refill and preserves pause when it corrects', () async {
+    final probe = StartupFrameProbe()..frame = const Duration(seconds: 8);
+    player.watchFrameProbe = probe;
+    final sync = bind();
+    await player.load();
+    await sync.start();
+    engine.emit(const PlaybackSnapshot(position: Duration(seconds: 10), buffering: true));
+    await settle();
+    client.update(makeRoom(sequence: 1));
+    await settle();
+    expect(engine.seeks, isEmpty);
+    engine.emit(const PlaybackSnapshot(position: Duration(seconds: 10)));
+    client.update(makeRoom(sequence: 1));
+    await settle(() => engine.seeks.isNotEmpty);
+    client.update(makeRoom(sequence: 1));
+    await settle();
+    expect(engine.seeks, [const Duration(seconds: 10)]);
+    expect(engine.playCalls, 0);
+  });
 
   test('a stale frame read cannot report ready after a newer pause', () async {
     final probe = StartupFrameProbe()..pending = Completer<Duration?>();

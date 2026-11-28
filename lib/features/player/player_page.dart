@@ -25,6 +25,7 @@ import '../../data/playback/playback_engine.dart';
 import '../../data/playback/playback_settings.dart';
 import '../../data/playback/track_prefs.dart';
 import '../../data/watch_together/watch_together_client.dart';
+import '../../ui/watch_progress_sync_controls.dart';
 import 'watch_playback_coordinator.dart';
 import '../../ui/app_controls.dart';
 import '../../ui/app_loader.dart';
@@ -1651,6 +1652,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         data: buildAppTheme(Brightness.dark),
         child: _OptionsSheet(
           controller: controller,
+          watch: _watchClient,
+          roomId: widget.watchRoomId,
           onDanmakuManualMatch: () {
             Navigator.of(context).pop();
             unawaited(_openDanmakuMatchSheet(controller));
@@ -3629,11 +3632,15 @@ class _TrackStyleSheet extends StatelessWidget {
 class _OptionsSheet extends StatelessWidget {
   const _OptionsSheet({
     required this.controller,
+    this.watch,
+    this.roomId,
     this.onDanmakuManualMatch,
     this.onStats,
   });
 
   final PlayerController controller;
+  final WatchTogetherClient? watch;
+  final String? roomId;
 
   /// S43: opens the manual danmaku match sheet (owned by the page, which has
   /// the ScaffoldMessenger and the modal plumbing).
@@ -3707,6 +3714,8 @@ class _OptionsSheet extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: AppSpacing.sm),
+                if (watch != null && roomId != null)
+                  WatchProgressSyncControls(client: watch!, roomId: roomId!),
                 _sectionTitle(context, '旋转'),
                 const SizedBox(height: AppSpacing.sm),
                 Wrap(

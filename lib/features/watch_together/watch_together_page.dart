@@ -13,6 +13,7 @@ import '../../data/watch_together/watch_together_client.dart';
 import '../../ui/app_page.dart';
 import '../../ui/theme/app_tokens.dart';
 import 'watch_media_picker.dart';
+import '../../ui/watch_progress_sync_controls.dart';
 
 class WatchTogetherPage extends ConsumerStatefulWidget {
   const WatchTogetherPage({
@@ -499,6 +500,7 @@ class _WatchTogetherPageState extends ConsumerState<WatchTogetherPage> {
                     ],
                   ),
                 ),
+                WatchProgressSyncControls(client: client!, roomId: room.roomId),
                 if (room.playback.state == 'waiting')
                   ListTile(
                     leading: const Icon(Icons.hourglass_top),
@@ -529,7 +531,7 @@ class _WatchTogetherPageState extends ConsumerState<WatchTogetherPage> {
                           : Icons.person_outline,
                     ),
                     title: Text(
-                      '${member.name}${member.memberId == client!.memberId ? "（我）" : ""}',
+                      '${member.name}${member.memberId == client.memberId ? "（我）" : ""}',
                     ),
                     subtitle: Text(
                       '${member.role == "owner" ? "房主 · " : ""}${member.connected ? _status(member.status) : "重新连接中"}${member.lagging ? " · 没跟上" : ""}',
@@ -589,7 +591,7 @@ class _WatchTogetherPageState extends ConsumerState<WatchTogetherPage> {
                         : null,
                     child: const Text('离开房间'),
                   ),
-                  if (client!.isOwner)
+                  if (client.isOwner)
                     TextButton(
                       onPressed: enabled
                           ? () => _run(() async {

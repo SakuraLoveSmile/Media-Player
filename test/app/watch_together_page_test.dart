@@ -26,7 +26,7 @@ const _movie = MediaItem(
   userData: UserItemData(positionTicks: 120000000),
 );
 
-WatchRoom _room({bool owner = true, bool guest = true}) => WatchRoom(
+WatchRoom _room({bool owner = true, bool guest = true, bool? autoSync}) => WatchRoom(
   roomId: 'room',
   code: 'ABC234',
   capacity: 4,
@@ -38,12 +38,13 @@ WatchRoom _room({bool owner = true, bool guest = true}) => WatchRoom(
     type: 'Movie',
     runTimeMs: 60000,
   ),
-  playback: const WatchPlayback(
+  playback: WatchPlayback(
+    autoSync: autoSync,
     revision: 1,
     state: 'paused',
     positionMs: 0,
     serverTime: 1,
-    waitingMemberIds: [],
+    waitingMemberIds: const [],
   ),
   members: [
     const WatchMember(
@@ -101,6 +102,16 @@ class _Client extends WatchTogetherClient {
   bool get connected => socketConnected;
   @override
   bool get isOwner => owner && currentRoom != null;
+  final syncActions = <String>[];
+  @override
+  Future<void> command(String action, {int? positionMs}) async {
+    syncActions.add(action);
+  }
+  @override
+  Future<void> setAutoSync(bool enabled) async {
+    currentRoom = _room(autoSync: enabled);
+    notifyListeners();
+  }
   @override
   Future<void> create({
     required String itemId,
@@ -202,6 +213,37 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('room progress controls reflect capability, role and connection', (tester) async {
+    client.currentRoom = _room();
+    client.connect();
+    await pumpPage(tester);
+    expect(find.text('更新一起看服务后可用'), findsOneWidget);
+    client.currentRoom = _room(autoSync: false);
+    client.notifyListeners();
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(SwitchListTile, '定时同步进度');
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, true);
+    client.owner = false;
+    client.notifyListeners();
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+    final manual = find.widgetWithText(ListTile, '立即同步进度');
+    await tester.ensureVisible(manual);
+    await tester.tap(manual);
+    await tester.pump();
+    expect(client.syncActions, ['syncNow']);
+    expect(find.descendant(of: manual, matching: find.text('已请求全房校准播放进度')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('已请求全房校准播放进度'), findsNothing);
+    client.socketConnected = false;
+    client.notifyListeners();
+    await tester.pump();
+    expect(tester.widget<ListTile>(manual).onTap, isNull);
+  });
 
   testWidgets(
     'service configuration requires trust confirmation and saves URL',

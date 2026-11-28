@@ -258,12 +258,14 @@ void main() {
     String id = 'cmd',
     int? position,
     String? item,
+    Object? enabled,
   }) async {
     peer.send({
       'type': 'command',
       'requestId': id,
       'revision': revision,
       'action': action,
+      'enabled': ?enabled,
       'positionMs': ?position,
       'itemId': ?item,
     });
@@ -431,6 +433,68 @@ void main() {
       a.send({'type': 'ping', 'clientTime': i});
     }
     expect(await a.closed.future.timeout(const Duration(seconds: 4)), 4408);
+  });
+
+  test('room progress checks leave timeline intact and share owner schedule', () async {
+    final first = (await create()).data;
+    final initial = first['room']['playback'] as Map;
+    expect(initial['autoSync'], false);
+    expect(initial['syncSequence'], 0);
+    final second = (await request('/rooms/join', user: 'u2', body: {
+      'clientId': 'client-u2', 'code': first['room']['code'],
+    })).data;
+    final a = await connect(first), b = await connect(second, user: 'u2');
+    Future<Map> snapshot() async =>
+        (await request('/rooms/${first['room']['roomId']}', method: 'GET'))
+            .data['room']['playback'] as Map;
+    Future<void> observed(_Peer p, int sequence, bool enabled) async {
+      await p.wait((m) => m['type'] == 'snapshot' &&
+          m['room']['playback']['syncSequence'] == sequence &&
+          m['room']['playback']['autoSync'] == enabled);
+    }
+    Future<void> advance(int ms) async {
+      now += ms;
+      for (final p in [a, b]) {
+        p.send({'type': 'ping', 'clientTime': now});
+        await p.wait((m) => m['type'] == 'pong' && m['clientTime'] == now);
+      }
+      server.tick();
+    }
+    await command(b, 0, 'syncNow', id: 'guest-sync');
+    for (final p in [a,b]) {
+      await observed(p, 1, false);
+    }
+    await command(a, 0, 'syncNow', id: 'coalesced');
+    expect(await snapshot(), {...initial, 'syncSequence': 1});
+    await command(b, 0, 'setAutoSync', enabled: true, id: 'denied');
+    expect((await b.wait((m) => m['requestId'] == 'denied'))['code'], 'NOT_OWNER');
+    await command(a, 0, 'setAutoSync', enabled: 1, id: 'bad');
+    expect((await a.wait((m) => m['requestId'] == 'bad'))['code'], 'INVALID_REQUEST');
+    await command(a, 0, 'setAutoSync', enabled: true, id: 'owner-on');
+    await observed(b, 1, true);
+    await advance(16000);
+    await advance(16000);
+    expect(await snapshot(), {...initial, 'syncSequence': 1, 'autoSync': true});
+    await command(a, 0, 'play', id: 'start');
+    await b.snapshot(1, state: 'waiting');
+    await command(b, 1, 'syncNow', id: 'busy');
+    expect((await b.wait((m) => m['requestId'] == 'busy'))['code'], 'SYNC_BUSY');
+    status(a, 1, 'ready');
+    status(b, 1, 'ready');
+    final playing = (await b.snapshot(2, state: 'playing'))['room']['playback'] as Map;
+    expect(playing['syncSequence'], 0);
+    await advance(15500);
+    await advance(14999);
+    expect(await snapshot(), playing);
+    await advance(1);
+    await observed(a, 2, true);
+    await observed(b, 2, true);
+    expect(await snapshot(), {...playing, 'syncSequence': 2});
+    await command(a, 2, 'setAutoSync', enabled: false, id: 'off');
+    await observed(b, 2, false);
+    await advance(16000);
+    await advance(16000);
+    expect(await snapshot(), {...playing, 'syncSequence': 2, 'autoSync': false});
   });
 
   test('two peers wait for readiness and share pause/seek while stale command is rejected', () async {

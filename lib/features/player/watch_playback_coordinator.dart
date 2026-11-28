@@ -25,6 +25,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
        _openedAt = client.serverNowMs,
        _lastBuffering = controller.state.buffering {
     final room = client.room;
+    _handledSync = room?.playback.syncSequence ?? 0;
     final start =
         room?.playback.targetAt(client.serverNowMs, room.media.runTimeMs) ?? 0;
     _heldPosition = start; // openPaused already requested this fixed target.
@@ -84,6 +85,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   int _lastSeekTarget = 0;
   int? _localResumePosition;
   int? _preparedSeekTarget;
+  int _handledSync = 0;
   bool _hasStartupFrame = false;
   bool _sawDecodedFrame = false;
   WatchSyncPhase? _phase = WatchSyncPhase.loading;
@@ -290,6 +292,9 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       if (!state.ready) return;
     }
     final probe = controller.watchFrameProbe;
+    final requestedSync =
+        playback.syncSequence > _handledSync &&
+        (playback.state == 'paused' || !hold);
     final preparing = playback.state == 'waiting' && probe != null;
     final verifyPlaying =
         probe != null &&
@@ -301,7 +306,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     // A late join may first render after the room's startup window. Its next
     // refill must participate in the normal room buffering policy.
     final needsFirstFrame = probe != null && !_hasStartupFrame && !hold;
-    if ((preparing || verifyPlaying || needsFirstFrame) &&
+    if (probe != null && (preparing || verifyPlaying || needsFirstFrame || requestedSync) &&
         !state.buffering &&
         state.error == null) {
       frame = await probe.readWatchFramePosition();
@@ -316,6 +321,41 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       }
       if (frame != null) _sawDecodedFrame = true;
       state = controller.state;
+    }
+    if (requestedSync &&
+        state.ready &&
+        !state.buffering &&
+        state.error == null &&
+        !state.completed &&
+        (probe == null || frame != null)) {
+      _handledSync = playback.syncSequence;
+      final actual = frame ?? controller.engineSnapshot.position;
+      final liveTarget = playback.targetAt(
+        client.serverNowMs,
+        room.media.runTimeMs,
+      );
+      final beforeFirstFrame = _observeStartOfFile &&
+          actual.inMilliseconds > liveTarget &&
+          liveTarget < (_firstMediaPosition ?? 0);
+      if (!beforeFirstFrame && (actual.inMilliseconds - liveTarget).abs() > 1000) {
+        if (hold) {
+          _heldPosition = liveTarget;
+          await controller.applyWatchState(
+            playing: false,
+            position: Duration(milliseconds: liveTarget),
+          );
+        } else {
+          final landing = playback.targetAt(
+            client.serverNowMs + _retryLeadMs,
+            room.media.runTimeMs,
+          );
+          _correction = _DriftCorrection.verifyingRetry;
+          _lastCorrectionAt = client.serverNowMs;
+          _lastSeekTarget = landing;
+          await _holdLocalUntil(landing, seek: true);
+        }
+        return;
+      }
     }
     final atStartFrame =
         frame != null &&
