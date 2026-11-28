@@ -124,8 +124,19 @@ class RoomOnlyWatch extends WatchTogetherClient {
   @override
   WatchRoom? get room => watchRoom;
 
+  bool _online = true;
   @override
-  bool get connected => true;
+  bool get connected => _online;
+  @override
+  bool get reconnecting => !_online;
+
+  void setOnline(bool value) {
+    _online = value;
+    notifyListeners();
+  }
+
+  @override
+  String get memberId => 'self';
 
   @override
   int get serverNowMs => 0;
@@ -401,6 +412,57 @@ void main() {
     await tester.tap(find.byKey(const Key('player-orientation-toggle')));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('the waiting bar stays inside the video in both layouts', (
+    tester,
+  ) async {
+    final watch = RoomOnlyWatch(
+      const WatchRoom(
+        roomId: 'room',
+        code: 'ABC123',
+        capacity: 4,
+        ownerMemberId: 'self',
+        media: WatchMedia(
+          itemId: 'item-1',
+          mediaSourceId: null,
+          title: '影片',
+          type: 'Movie',
+          runTimeMs: 5400000,
+        ),
+        playback: WatchPlayback(
+          revision: 1,
+          state: 'waiting',
+          positionMs: 0,
+          serverTime: 0,
+          waitingMemberIds: ['other'],
+        ),
+        members: [],
+      ),
+    );
+    addTearDown(watch.dispose);
+    await pumpPlayer(
+      tester,
+      legacyRoute: true,
+      room: 'room',
+      watchTogether: watch,
+    );
+    final bar = find.byKey(const Key('watch-sync-status'));
+    expect(find.text('已就绪，正在等对方…'), findsOneWidget);
+    expect(find.byKey(const Key('app-loader')), findsNothing);
+    expect(tester.getCenter(bar).dx, closeTo(400, 1));
+    await switchToPortrait(tester);
+    expect(find.byKey(const Key('player-portrait')), findsOneWidget);
+    expect(find.text('已就绪，正在等对方…'), findsOneWidget);
+    final video = tester.getRect(find.byType(AspectRatio).first);
+    expect(video.contains(tester.getCenter(bar)), isTrue);
+    watch.setOnline(false);
+    await tester.pumpAndSettle();
+    expect(find.text('房间连接中断，正在重连…'), findsOneWidget);
+    expect(find.text('已就绪，正在等对方…'), findsNothing);
+    watch.setOnline(true);
+    await tester.pumpAndSettle();
+    expect(find.text('已就绪，正在等对方…'), findsOneWidget);
+  });
 
   testWidgets('opening a video waits with the configured loader (S79)', (
     tester,

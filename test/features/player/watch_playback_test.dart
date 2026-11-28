@@ -21,6 +21,7 @@ WatchRoom makeRoom({
   int position = 10000,
   int anchor = 100000,
   String source = 'source',
+  List<String> waiting = const [],
 }) => WatchRoom(
   roomId: 'room',
   code: 'ABC123',
@@ -38,7 +39,7 @@ WatchRoom makeRoom({
     state: state,
     positionMs: position,
     serverTime: anchor,
-    waitingMemberIds: const [],
+    waitingMemberIds: waiting,
   ),
   members: const [],
 );
@@ -51,6 +52,10 @@ class RoomClient extends WatchTogetherClient {
       );
   WatchRoom? current = makeRoom();
   bool online = true;
+  @override
+  bool get reconnecting => !online;
+  @override
+  String get memberId => 'self';
   int now = 100000;
   final commands = <String>[];
   final statuses = <({String status, int position})>[];
@@ -390,6 +395,51 @@ void main() {
     await settle(() => client.statuses.last.status != 'playing');
     expect(client.statuses.last, (status: 'buffering', position: 40000));
   });
+
+  test(
+    'sync indicator follows local frames, pending peers and real progress',
+    () async {
+      final probe = StartupFrameProbe();
+      player.watchFrameProbe = probe;
+      client.current = makeRoom(state: 'waiting', waiting: ['self', 'peer']);
+      final sync = bind();
+      await player.load();
+      await sync.start();
+      expect(sync.phase, WatchSyncPhase.loading);
+      probe.frame = const Duration(seconds: 10);
+      client.update(makeRoom(state: 'waiting', waiting: ['peer']));
+      await settle(() => sync.phase == WatchSyncPhase.waitingForPeers);
+      client.update(makeRoom(state: 'waiting', waiting: ['self']));
+      await settle(() => sync.phase == WatchSyncPhase.aligning);
+      client.update(makeRoom(revision: 2, state: 'playing'));
+      await settle(() => engine.playRequested);
+      engine.emit(
+        const PlaybackSnapshot(position: Duration(seconds: 10), playing: true),
+      );
+      client.notifyListeners();
+      await settle();
+      expect(sync.phase, WatchSyncPhase.aligning);
+      client.now += 500;
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(milliseconds: 10500),
+          playing: true,
+        ),
+      );
+      client.notifyListeners();
+      await settle(() => sync.phase == null);
+      client.now += 1100;
+      client.notifyListeners();
+      await settle();
+      expect(sync.phase, isNull); // ordinary rate correction stays silent
+      client.disconnect();
+      await settle(() => sync.phase == WatchSyncPhase.reconnecting);
+      client.online = true;
+      client.update(makeRoom(revision: 3, state: 'paused'));
+      await settle(() => sync.phase == null);
+      expect(client.commands, isEmpty);
+    },
+  );
 
   test('future anchors remain paused', () async {
     final sync = bind();

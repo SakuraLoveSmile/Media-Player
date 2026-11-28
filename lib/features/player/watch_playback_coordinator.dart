@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import '../../data/watch_together/watch_together_client.dart';
 import 'player_controller.dart';
 
+enum WatchSyncPhase { loading, waitingForPeers, aligning, reconnecting }
+
 enum _DriftCorrection { idle, verifyingSeek, verifyingRetry, exhausted }
 
 /// One room-bound playback instance. Local actions request a new room revision;
@@ -83,6 +85,10 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   int? _localResumePosition;
   int? _preparedSeekTarget;
   bool _hasStartupFrame = false;
+  bool _sawDecodedFrame = false;
+  WatchSyncPhase? _phase = WatchSyncPhase.loading;
+  WatchSyncPhase? get phase => _phase;
+  ({int revision, int position})? _lastDisplaySample;
   bool _verifyStartup = true;
   static const _landingGraceMs = 3000;
   static const _retryLeadMs = 1000;
@@ -119,6 +125,8 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   void _changed() {
     if (_started) {
       unawaited(_sync());
+    } else {
+      _refreshPhase();
     }
   }
 
@@ -195,6 +203,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       do {
         _again = false;
         await _apply();
+        _refreshPhase();
       } while (_again && !_closed);
     } catch (_) {
       _setNotice('一起看同步暂时失败，请检查播放与网络');
@@ -227,7 +236,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       if (!_foreground) return;
       if (room == null || room.roomId != roomId) {
         _setNotice(client.error ?? '房间已结束，播放已暂停');
-      } else if (!client.connected) {
+      } else if (!client.connected && !client.reconnecting) {
         _setNotice('一起看连接中断，已暂停，重连后自动对齐');
       }
       return;
@@ -305,6 +314,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
           client.room?.playback.revision != playback.revision) {
         return;
       }
+      if (frame != null) _sawDecodedFrame = true;
       state = controller.state;
     }
     final atStartFrame =
@@ -436,7 +446,6 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
           if (nativeDelta < 0 && nativeDelta >= -60000 && withinMedia) {
             // Another inaccurate seek would risk moving even farther ahead.
             // Keep the already decoded frame until the room reaches it.
-            _setNotice('本机画面超前，正在等待房间进度追上');
             await _holdLocalUntil(nativeMs, seek: false);
           } else {
             onAlignmentFailure?.call();
@@ -544,6 +553,73 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     }
     onBufferedStall!();
     return true;
+  }
+
+  // Presentation only. Reuse the coordinator's verified ready report and the
+  // engine's actual progress without sending another status or querying mpv.
+  void _refreshPhase() {
+    if (_closed || _disposed) return;
+    final prior = _lastDisplaySample;
+    _lastDisplaySample = null;
+    final next = _displayPhase(prior);
+    if (_phase == next) return;
+    _phase = next;
+    notifyListeners();
+  }
+
+  WatchSyncPhase? _displayPhase(({int revision, int position})? prior) {
+    final room = client.room;
+    final state = controller.state;
+    if (!_foreground ||
+        room == null ||
+        room.roomId != roomId ||
+        room.media.itemId != itemId ||
+        room.media.mediaSourceId != mediaSourceId ||
+        state.error != null ||
+        state.completed) {
+      return null;
+    }
+    if (!client.connected) {
+      return client.reconnecting ? WatchSyncPhase.reconnecting : null;
+    }
+    if (!state.ready || state.buffering) return WatchSyncPhase.loading;
+    final playback = room.playback;
+    if (playback.state == 'paused') return null;
+    if (playback.state == 'waiting') {
+      if (_lastRevision != playback.revision || _lastStatus != 'ready') {
+        return WatchSyncPhase.loading;
+      }
+      final self = client.memberId;
+      final othersPending =
+          self != null && playback.waitingMemberIds.any((id) => id != self);
+      return othersPending
+          ? WatchSyncPhase.waitingForPeers
+          : WatchSyncPhase.aligning;
+    }
+    if (controller.watchFrameProbe != null && !_sawDecodedFrame) {
+      return WatchSyncPhase.loading;
+    }
+    final sample = controller.engineSnapshot;
+    if (sample.playing &&
+        !sample.buffering &&
+        client.serverNowMs >= playback.serverTime) {
+      final position = sample.position.inMilliseconds;
+      _lastDisplaySample = (revision: playback.revision, position: position);
+      if (prior != null && prior.revision == playback.revision) {
+        final target = playback.targetAt(
+          client.serverNowMs,
+          room.media.runTimeMs,
+        );
+        final drift = (target - position).abs();
+        // Hide after observed forward progress. A settled player doing a
+        // small speed correction doesn't need a new notification.
+        if (_phase == null && position >= prior.position && drift <= 2000 ||
+            position > prior.position && drift <= 1000) {
+          return null;
+        }
+      }
+    }
+    return WatchSyncPhase.aligning;
   }
 
   void _reportStatus(String status, int revision, int position) {

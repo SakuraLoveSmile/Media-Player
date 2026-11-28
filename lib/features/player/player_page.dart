@@ -466,7 +466,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       // S79: the configured loader covers 开播, with the live
                       // network speed underneath it; buffering keeps a smaller
                       // copy without the readout.
-                      if (state.loading || state.buffering)
+                      if (widget.watchRoomId == null && (state.loading || state.buffering))
                         Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -513,6 +513,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           bottom: AppSpacing.sm,
                           child: nextUp,
                         ),
+                      if (widget.watchRoomId != null)
+                        _watchStatusBar(chromeVisible: chrome && _controlsVisible),
                       if (state.locked)
                         Positioned(
                           top: AppSpacing.xs,
@@ -1940,7 +1942,63 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _watchCoordinator?.setForeground(state == AppLifecycleState.resumed);
   }
 
+  Widget _watchStatusBar({required bool chromeVisible}) {
+    final coordinator = _watchCoordinator;
+    final phase = coordinator == null
+        ? WatchSyncPhase.loading
+        : coordinator.phase;
+    if (phase == null) return const SizedBox.shrink();
+    final (icon, label) = switch (phase) {
+      WatchSyncPhase.loading => (Icons.downloading_outlined, '正在加载影片…'),
+      WatchSyncPhase.waitingForPeers => (Icons.hourglass_top, '已就绪，正在等对方…'),
+      WatchSyncPhase.aligning => (Icons.sync, '正在同步播放进度…'),
+      WatchSyncPhase.reconnecting => (Icons.wifi_off, '房间连接中断，正在重连…'),
+    };
+    return Positioned(
+      top: chromeVisible ? 52 : AppSpacing.sm,
+      left: AppSpacing.sm,
+      right: AppSpacing.sm,
+      child: IgnorePointer(
+        child: Center(
+          child: Semantics(
+            liveRegion: true,
+            child: DecoratedBox(
+              key: const Key('watch-sync-status'),
+              decoration: BoxDecoration(
+                color: const Color(0xCC17191D),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 16, color: Colors.white),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _watchNoticeChanged() {
+    if (mounted) setState(() {});
     final notice = _watchCoordinator?.notice;
     if (!mounted || notice == null || notice == _watchShownNotice) return;
     _watchShownNotice = notice;
@@ -2139,6 +2197,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (controller == null || state == null) {
       // S79: opening a video waits on the app's own 加载动画 (外观 → 加载动画),
       // not a bare Material spinner.
+      if (widget.watchRoomId != null) {
+        return Stack(children: [_watchStatusBar(chromeVisible: false)]);
+      }
       return const AppLoadingView();
     }
 
@@ -2210,7 +2271,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           ),
         // S79: see the portrait layout - loader + speed while opening, a
         // smaller loader alone while buffering.
-        if (state.loading || state.buffering)
+        if (widget.watchRoomId == null && (state.loading || state.buffering))
           Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -2291,6 +2352,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           // Keep its three buttons above that decorative hit target.
           Positioned.fill(child: _fade(_landscapeTransport(controller, state))),
         ],
+        if (widget.watchRoomId != null)
+          _watchStatusBar(chromeVisible: !state.locked && _controlsVisible),
         // S16 lock: gestures and bars are suppressed; only unlock stays live.
         if (state.locked)
           Positioned(
