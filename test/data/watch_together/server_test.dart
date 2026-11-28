@@ -236,6 +236,7 @@ void main() {
     Map<String, dynamic> entry, {
     String user = 'u1',
     String? client,
+    bool social = false,
   }) async {
     final ws = await WebSocket.connect(
       '${server.baseUri.toString().replaceFirst('http:', 'ws:')}/socket',
@@ -245,6 +246,7 @@ void main() {
     peer.send({
       'type': 'hello',
       'ticket': entry['ticket'],
+      'chat':social,'voice':social,
       'clientId': client ?? 'client-$user',
     });
     await peer.wait((m) => m['type'] == 'snapshot');
@@ -433,6 +435,63 @@ void main() {
       a.send({'type': 'ping', 'clientTime': i});
     }
     expect(await a.closed.future.timeout(const Duration(seconds: 4)), 4408);
+  });
+
+  test('room chat is scoped, bounded and separate from playback; calls require acceptance', () async {
+    await server.close();
+    server = WatchServer(verifier: verifier, clock: () => now, turn:WatchTurnConfig(['turn:relay.example:3478'],'local-test-secret'));
+    await server.start();
+    final a = (await create()).data;
+    Future<Map<String,dynamic>> join(String user) async => (await request('/rooms/join',user:user,body:{'clientId':'client-$user','code':a['room']['code']})).data;
+    final b=await join('b'), c=await join('c'), d=(await create(user:'d')).data;
+    final owner=await connect(a,social:true), guest=await connect(b,user:'b',social:true);
+    final third=await connect(c,user:'c',social:true), other=await connect(d,user:'d',social:true);
+    var serial=0;
+    Future<Map> social(_Peer p,String op,Map<String,dynamic> args) {
+      final id='social-${serial++}';
+      p.send({'type':'social','action':op,'requestId':id,...args});
+      return p.wait((m)=>m['requestId']==id);
+    }
+    expect((await social(owner,'chat',{'text':'房间弹幕'}))['type'],'ack');
+    final chat=await guest.wait((m)=>m['type']=='chat');
+    expect(chat['message']['text'],'房间弹幕');
+    expect(chat['message']['memberId'],a['memberId']);
+    expect(other.messages.any((m)=>m['type']=='chat'),false);
+    expect((await social(owner,'chat',{'text':'a'*161}))['code'],'INVALID_CHAT');
+    expect((await social(other,'invite',{'peer':b['memberId']}))['code'],'VOICE_UNAVAILABLE');
+    expect((await social(owner,'invite',{'peer':b['memberId']}))['type'],'ack');
+    final ringing=await guest.wait((m)=>m['event']=='incoming');
+    final id=ringing['id'];
+    expect(ringing.containsKey('ice'),false);
+    final signal={'id':id,'kind':'offer','body':{'sdp':'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'}};
+    expect((await social(owner,'signal',signal))['code'],'INVALID_REQUEST');
+    expect((await social(third,'accept',{'id':id}))['code'],'VOICE_ENDED');
+    expect((await social(owner,'accept',{'id':id}))['code'],'INVALID_REQUEST');
+    expect((await social(guest,'accept',{'id':id}))['type'],'ack');
+    final accepted=await owner.wait((m)=>m['event']=='accepted');
+    expect(accepted['ice']['credential'],isNotEmpty);
+    expect(third.messages.any((m)=>m['type']=='voice'),false);
+    // A default WebRTC offer can include a receive-only video section even
+    // when no camera track was added. The room only accepts audio.
+    final withVideo = {
+      ...signal,
+      'body': {
+        'sdp': 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+            'm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n',
+      },
+    };
+    expect((await social(owner, 'signal', withVideo))['code'], 'INVALID_REQUEST');
+    expect((await social(owner,'signal',signal))['type'],'ack');
+    expect((await guest.wait((m)=>m['event']=='signal'))['kind'],'offer');
+    expect((await social(third,'signal',signal))['code'],'VOICE_ENDED');
+    await guest.close();
+    expect((await owner.wait((m)=>m['event']=='ended'))['reason'],'disconnected');
+    expect((await social(owner,'signal',signal))['code'],'VOICE_ENDED');
+    final fresh=await request('/rooms/${a['room']['roomId']}/ticket',user:'b',body:{'clientId':'client-b'});
+    final rejoined=await connect(fresh.data,user:'b',social:true);
+    final history=await rejoined.wait((m)=>m['type']=='chatHistory');
+    expect(history['message'],chat['message']);
+    expect((await rejoined.snapshot(0))['room']['playback']['revision'],0);
   });
 
   test('room progress checks leave timeline intact and share owner schedule', () async {

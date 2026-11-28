@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
+
+part 'room_social.dart';
+
 /// All credentials remain in this private service process, never in snapshots.
 class WatchIdentity {
   const WatchIdentity({
@@ -298,6 +302,7 @@ class WatchServer {
   static const _progressSyncIntervalMs = 30000;
   WatchServer({
     required this.verifier,
+    this.turn,
     this.config = const WatchServerConfig(),
     int Function()? clock,
   }) {
@@ -314,6 +319,7 @@ class WatchServer {
     }
   }
   final WatchAuthVerifier verifier;
+  final WatchTurnConfig? turn;
   final WatchServerConfig config;
   late final int Function() _now;
   final _random = Random.secure();
@@ -671,6 +677,8 @@ class WatchServer {
     'roomId': room.id,
     'code': room.code,
     'capacity': room.capacity,
+    'chatEnabled': true,
+    'voiceEnabled': turn != null,
     'ownerMemberId': room.owner,
     'media': room.media.toJson(),
     'playback': {
@@ -693,6 +701,7 @@ class WatchServer {
             'connected': m.socket != null,
             'status': m.status,
             'lagging': m.lagging,
+            'voice': m.voice,
           },
         )
         .toList(),
@@ -743,7 +752,7 @@ class WatchServer {
         try {
           final data = jsonDecode(event);
           if (data is! Map<String, dynamic>) throw const FormatException();
-          if (data['type'] == 'command' &&
+          if ((data['type'] == 'command' || data['type'] == 'social') &&
               data['requestId'] is String &&
               (data['requestId'] as String).length <= 256) {
             requestId = data['requestId'] as String;
@@ -764,7 +773,10 @@ class WatchServer {
               return;
             }
             final old = member!.socket;
+            if (old != null) _finishCall(room!, 'disconnected', participant: member!.id);
             member!.socket = socket;
+            member!.social = data['chat'] == true;
+            member!.voice = member!.social && data['voice'] == true;
             member!.lastMessage = _now();
             member!.disconnectedAt = null;
             member!.status = 'away';
@@ -775,6 +787,11 @@ class WatchServer {
             helloTimer.cancel();
             if (old != null) unawaited(old.close(4409, 'replaced'));
             _broadcast(room!);
+            if (member!.social) {
+              for (final entry in room!.chat) {
+                _send(socket, {'type': 'chatHistory', 'message': entry});
+              }
+            }
             return;
           }
           if (member!.socket != socket ||
@@ -783,7 +800,7 @@ class WatchServer {
             return;
           }
           member!.lastMessage = _now();
-          if (data['type'] != 'command' && !_allow(rates, 'other', 20, 1000)) {
+          if (data['type'] != 'command' && data['type'] != 'social' && !_allow(rates, 'other', 20, 1000)) {
             unawaited(socket.close(4408, 'rate limited'));
             return;
           }
@@ -795,6 +812,9 @@ class WatchServer {
                 'clientTime': data['clientTime'],
                 'serverTime': _now(),
               });
+            case 'social':
+              if (!_allow(rates,'social',60,1000)) throw const WatchFailure('RATE_LIMITED','请稍后重试');
+              _social(room!,member!,data);
             case 'status':
               if (!_allow(rates, 'status', 20, 1000)) {
                 throw const WatchFailure('RATE_LIMITED', '状态过于频繁', 429);
@@ -826,6 +846,7 @@ class WatchServer {
         helloTimer.cancel();
         _sockets.remove(socket);
         if (member?.socket != socket || room == null) return;
+        _finishCall(room!, 'disconnected', participant:member!.id);
         member!.socket = null;
         member!.disconnectedAt = _now();
         member!.status = 'away';
@@ -1056,6 +1077,7 @@ class WatchServer {
 
   void _remove(_Room room, _Member member, String reason) {
     if (room.members.remove(member.id) != member) return;
+    _finishCall(room, 'left', participant:member.id);
     _users.remove(_key(member.identity));
     _tickets.removeWhere(
       (_, t) => t.memberId == member.id && t.roomId == room.id,
@@ -1148,6 +1170,8 @@ class WatchServer {
         }
       }
       _tryResume(room);
+      final call = room.call;
+      if (call != null && !call.accepted && now-call.created >= 30000) { _finishCall(room,'timeout'); }
       final due = room.nextProgressSync;
       if (due != null && room.state == 'playing' && !room.changing && now >= due) {
         _requestProgressSync(room);
@@ -1198,6 +1222,9 @@ class _Room {
   String? owner;
   final members = <String, _Member>{};
   final banned = <String>{};
+  final chat = <Map<String,dynamic>>[];
+  int chatSequence = 0;
+  _VoiceCall? call;
   final waiting = <String>{};
   int revision = 0,
       position = 0,
@@ -1221,6 +1248,8 @@ class _Member {
   bool lagging = false, checking = false;
   int lastMessage = 0, lastBuffer = -30000, bufferPosition = 0;
   int? disconnectedAt, bufferSince;
+  final socialRates = <String,_Window>{};
+  bool social = false, voice = false;
 }
 
 class _Ticket {

@@ -45,6 +45,14 @@ POST `/rooms/{roomId}/end` `{}` ->data `{ended:true}`；仅owner，发closed事�
 持续buffering>=1500ms进入等待并回退到不超过当前房间目标的该成员position；同成员30秒内最多触发一次，其余标lagging。playing期间定期status与server心跳快照校正。
 服务端定期10分钟复核token，明确401/403移除，网络错误保留且30秒重试。限制消息32KiB、命令10/s、其他消息20/s，票据和房间受全局上限。Origin非空默认拒绝（原生无Origin），如部署需Web可显式白名单。
 
+## 房间聊天与双人语音
+
+新版客户端在 hello 中声明 `chat: true`，支持语音的 Android 同时声明 `voice: true`。快照中的 `chatEnabled` 和 `voiceEnabled` 表示服务能力，成员的 `voice` 表示该连接能接听。旧版缺省按 false 处理。聊天与通话使用独立的 `{type:"social", requestId, action, ...}` 消息并沿用 ack/error 回执。播放修订号、就绪与时间线只由既有播放协议管理。
+
+- `chat` 携带单行 `text`，上限 160 个 Unicode 码点。服务按当前连接确定成员和昵称，给同房新客户端发送 `chat` 事件，房间仅在内存中保留最近 40 条；连接恢复时以 `chatHistory` 补发。客户端按服务序号去重，只把实时消息叠在画面上。暂停时也能收发，隐藏弹幕后仍可在聊天面板阅读。房间结束后清空。
+- 一个房间同时支持一通双人语音。`invite` 指向同房在线成员的 `peer`；双方收到带随机通话 ID 的 `outgoing`、`incoming`。30 秒无人接听则结束。受邀人提交 `accept` 后，服务才向这两端发送 `accepted` 及有效期一小时的个人 TURN 凭证。客户端随后申请麦克风，协商单路 WebRTC 音频。SDP 和 ICE 只转给此通话对方。
+- `hangup` 用于取消、谢绝或结束通话。客户端切后台、离开或失去房间连接就释放采集和通话资源；服务在参与者掉线、被移除或被新连接替换时结束旧通话。静音由本机音轨控制。文字、语音、SDP、ICE 和中继凭证均不写入应用诊断日志或数据库。
+
 ## 客户端与播放器集成
 
 服务URL由用户设置，文案明确这是自己部署/信任的同步服务并会核验当前Emby会话；仅持久化服务URL、clientId、恢复roomId及server/user身份，不保存额外token/ticket。服务地址变更/登出/切服务器立即断开/清除恢复状态，不用新账号重放旧凭据；服务token不在URL或日志。

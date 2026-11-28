@@ -14,6 +14,7 @@ import '../../ui/app_page.dart';
 import '../../ui/theme/app_tokens.dart';
 import 'watch_media_picker.dart';
 import '../../ui/watch_progress_sync_controls.dart';
+import '../../ui/watch_room_chat.dart';
 
 class WatchTogetherPage extends ConsumerStatefulWidget {
   const WatchTogetherPage({
@@ -53,6 +54,8 @@ class _WatchTogetherPageState extends ConsumerState<WatchTogetherPage> {
   @override
   void dispose() {
     _client?.removeListener(_changed);
+    final voice = _client?.voice;
+    if (voice != null) unawaited(voice.hangup().catchError((_) {}));
     if (!_openingPlayer) _client?.reportStatus('away');
     _url.dispose();
     _code.dispose();
@@ -276,6 +279,7 @@ class _WatchTogetherPageState extends ConsumerState<WatchTogetherPage> {
     final enabled = !_busy && client != null;
     return AppPage(
       title: '一起看',
+      actions: [if (client != null && room != null) WatchChatButton(client:client,roomId:room.roomId)],
       onBack: () => context.pop(),
       child: ListView(
         key: const Key('watch-together-page'),

@@ -9,6 +9,7 @@ import '../../core/network/url_normalizer.dart';
 import '../auth/api_session.dart';
 import '../storage/key_value_store.dart';
 import 'models.dart';
+import 'watch_voice.dart';
 export 'models.dart';
 
 /// Diagnostics sink for watch-together transport events. The field set is
@@ -37,6 +38,11 @@ class WatchTogetherClient extends ChangeNotifier {
        // ignore: prefer_initializing_formals
        _sink = sink;
   final ApiSession _session;
+  late final voice = WatchVoice(_social);
+  final chat = ValueNotifier<List<WatchChatMessage>>(const []);
+  final showChat = ValueNotifier<bool>(true);
+  final _liveChat = StreamController<WatchChatMessage>.broadcast(sync: true);
+  Stream<WatchChatMessage> get liveChat => _liveChat.stream;
   final KeyValueStore _store;
   final WatchLogSink? _sink;
   static const serviceKey = 'watchTogether.service.v1';
@@ -195,6 +201,7 @@ class WatchTogetherClient extends ChangeNotifier {
     }
     _disconnect();
     _bound = null;
+    chat.value = const [];
     _room = null;
     _memberId = null;
     _error = null;
@@ -434,6 +441,7 @@ class WatchTogetherClient extends ChangeNotifier {
         next.playback.revision < _room!.playback.revision) {
       return;
     }
+    if (next.roomId != _room?.roomId) chat.value = const [];
     _room = next;
     if (data['memberId'] is String) {
       _memberId = data['memberId'] as String;
@@ -521,6 +529,15 @@ class WatchTogetherClient extends ChangeNotifier {
                 hello.complete();
               }
               _notify();
+            case 'chat':
+            case 'chatHistory':
+              final entry = WatchChatMessage.fromJson(json['message'] as Map<String,dynamic>);
+              if (chat.value.isEmpty || entry.id > chat.value.last.id) {
+                chat.value = [...chat.value.skip(chat.value.length >= 40 ? 1 : 0), entry];
+                if (json['type']=='chat') _liveChat.add(entry);
+              }
+            case 'voice':
+              voice.receive(json);
             case 'pong':
               final sent = (json['clientTime'] as num).toInt(),
                   server = (json['serverTime'] as num).toInt();
@@ -567,7 +584,7 @@ class WatchTogetherClient extends ChangeNotifier {
       },
     );
     socket.add(
-      jsonEncode({'type': 'hello', 'ticket': ticket, 'clientId': _clientId}),
+      jsonEncode({'type': 'hello', 'ticket': ticket, 'clientId': _clientId, 'chat': true, 'voice': Platform.isAndroid}),
     );
     _lastMessage = _now;
     try {
@@ -606,6 +623,7 @@ class WatchTogetherClient extends ChangeNotifier {
   }
 
   void _lost(int? closeCode) {
+    voice.reset();
     _connected = false;
     _heartbeat?.cancel();
     _watchdog?.cancel();
@@ -690,7 +708,13 @@ class WatchTogetherClient extends ChangeNotifier {
         'itemId': itemId,
         'mediaSourceId': mediaSourceId,
       });
-  Future<void> _sendCommand(String action, Map<String, dynamic> values) async {
+  Future<void> sendChat(String message) => _social('chat', {'text':message.trim()});
+  Future<void> _social(String action, Map<String,dynamic> values) =>
+      _sendRequest({'type':'social','action':action,...values});
+  Future<void> _sendCommand(String action, Map<String, dynamic> values) =>
+      _sendRequest({'type':'command','revision': _room?.playback.revision,'action':action,...values});
+
+  Future<void> _sendRequest(Map<String,dynamic> request) async {
     if (!_connected || _room == null || _socket == null) {
       throw const WatchTogetherException('DISCONNECTED', '房间尚未连接，请稍候');
     }
@@ -701,11 +725,8 @@ class WatchTogetherClient extends ChangeNotifier {
     final id = _random(), done = Completer<void>();
     _pending[id] = done;
     final sent = _send({
-      'type': 'command',
+      ...request,
       'requestId': id,
-      'revision': _room!.playback.revision,
-      'action': action,
-      ...values,
     });
     if (!sent && _pending.remove(id) != null && !done.isCompleted) {
       done.completeError(
@@ -809,6 +830,7 @@ class WatchTogetherClient extends ChangeNotifier {
   }
 
   Future<void> _clearRoom() async {
+    chat.value = const [];
     _room = null;
     _memberId = null;
     _bound = null;
@@ -825,6 +847,7 @@ class WatchTogetherClient extends ChangeNotifier {
   Future<void> _closeSocket() async {
     // Detach synchronously: a prior close must never capture a newer socket
     // after awaiting subscription cancellation.
+    voice.reset();
     final messages = _messages, old = _socket;
     _messages = null;
     _socket = null;
@@ -875,6 +898,10 @@ class WatchTogetherClient extends ChangeNotifier {
     _disconnect();
     _http.close(force: true);
     _socketHttp.close(force: true);
+    voice.dispose();
+    chat.dispose();
+    showChat.dispose();
+    unawaited(_liveChat.close());
     super.dispose();
   }
 }
@@ -903,6 +930,10 @@ String _message(String code) => switch (code) {
   'ITEM_FORBIDDEN' => '有成员没有权限播放此影片或版本',
   'MEDIA_SOURCE_INVALID' => '所选版本不可播放',
   'STALE_REVISION' => '房间状态已变化，请按最新状态重新操作',
+  'INVALID_CHAT' => '弹幕限单行 160 字',
+  'VOICE_UNAVAILABLE' => '对方暂时无法接听',
+  'VOICE_BUSY' => '房间已有通话，请稍后再试',
+  'VOICE_ENDED' => '通话已结束',
   'SYNC_BUSY' => '正在准备放映，请稍后同步',
   'NOT_OWNER' => '仅房主可以执行此操作',
   'KICKED' => '你已被移出此房间',

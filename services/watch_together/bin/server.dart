@@ -13,6 +13,7 @@ Future<void> main() async {
   }
   try {
     final server = WatchServer(
+      turn: WatchTurnConfig.fromEnvironment(env),
       verifier: EmbyWatchVerifier(baseUrl: Uri.parse(raw), serverId: id),
     );
     await server.start(

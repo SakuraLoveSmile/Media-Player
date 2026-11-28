@@ -99,4 +99,15 @@ location /watch/v1/ {
 }
 ```
 
-同步服务需要能访问配置的 Emby；客户端还需能独立访问自己的 Emby 播放端点。房间服务不分发视频，因此不能代替 Emby 外网访问配置。服务不支持通用任意账号/任意Emby上游，也不包含聊天/语音。
+同步服务需要能访问配置的 Emby；客户端还需能独立访问自己的 Emby 播放端点。房间服务不分发视频，因此不能代替 Emby 外网访问配置。服务不支持通用任意账号/任意Emby上游。
+
+### 房间聊天与 Android 语音
+
+同房弹幕随服务启动即可使用，文字只在内存中保留到房间结束。双人通话通过房间连接交换 WebRTC 信令。要启用跨网络通话，请部署使用 TURN REST 临时凭证的 coturn，并给一起看容器配置以下两项。
+
+| 配置项 | 值 |
+| --- | --- |
+| `WATCH_TURN_URLS` | 逗号分隔的 TURN 地址，例如 `turn:watch.example.com:3478?transport=udp,turn:watch.example.com:3478?transport=tcp` |
+| `WATCH_TURN_SECRET_FILE` | 容器内只读密钥文件路径，例如 `/run/secrets/watch-turn`。文件内容与 coturn 的 `static-auth-secret` 相同，至少 32 字符 |
+
+仅接受通话的两个成员会收到临时凭证。部署时启用 coturn 的 `use-auth-secret`，限制配额和带宽，禁止向内网、回环和组播地址中继。服务器位于 NAT 后面时，配置公网与内网地址映射。允许 TCP/UDP 3478 及配置的 UDP 中继端口范围进入主机和云防火墙。上线验证应强制使用 relay 候选，核对两端双向数据；随后用手机验证实际通话和挂断后麦克风释放。两项配置均省略时，房间提供文字聊天。

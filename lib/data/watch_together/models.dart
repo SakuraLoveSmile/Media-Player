@@ -65,6 +65,7 @@ class WatchMember {
     required this.connected,
     required this.status,
     required this.lagging,
+    this.voice = false,
   });
   factory WatchMember.fromJson(Map<String, dynamic> json) => WatchMember(
     memberId: json['memberId'] as String,
@@ -73,9 +74,10 @@ class WatchMember {
     connected: json['connected'] as bool,
     status: json['status'] as String,
     lagging: json['lagging'] as bool? ?? false,
+    voice: json['voice'] == true,
   );
   final String memberId, name, role, status;
-  final bool connected, lagging;
+  final bool connected, lagging, voice;
 }
 
 class WatchRoom {
@@ -87,11 +89,15 @@ class WatchRoom {
     required this.media,
     required this.playback,
     required this.members,
+    this.chatEnabled = false,
+    this.voiceEnabled = false,
   });
   factory WatchRoom.fromJson(Map<String, dynamic> json) => WatchRoom(
     roomId: json['roomId'] as String,
     code: json['code'] as String,
     capacity: (json['capacity'] as num).toInt(),
+    chatEnabled: json['chatEnabled'] == true,
+    voiceEnabled: json['voiceEnabled'] == true,
     ownerMemberId: json['ownerMemberId'] as String,
     media: WatchMedia.fromJson(json['media'] as Map<String, dynamic>),
     playback: WatchPlayback.fromJson(json['playback'] as Map<String, dynamic>),
@@ -101,9 +107,18 @@ class WatchRoom {
   );
   final String roomId, code, ownerMemberId;
   final int capacity;
+  final bool chatEnabled, voiceEnabled;
   final WatchMedia media;
   final WatchPlayback playback;
   final List<WatchMember> members;
+}
+
+class WatchChatMessage {
+  WatchChatMessage.fromJson(Map<String,dynamic> json)
+      : id = json['id'] as int, memberId = json['memberId'] as String,
+        name = json['name'] as String, text = json['text'] as String;
+  final int id;
+  final String memberId, name, text;
 }
 
 class WatchTogetherException implements Exception {

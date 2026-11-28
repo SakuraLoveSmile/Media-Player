@@ -58,6 +58,7 @@ dependencies:
   screen_brightness: ^2.1.11
   file_picker: ^13.3.3
   dynamic_color: ^1.9.0
+  flutter_webrtc: ^1.7.0
 
 dev_dependencies:
   flutter_test:

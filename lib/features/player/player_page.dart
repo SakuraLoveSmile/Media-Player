@@ -26,6 +26,7 @@ import '../../data/playback/playback_settings.dart';
 import '../../data/playback/track_prefs.dart';
 import '../../data/watch_together/watch_together_client.dart';
 import '../../ui/watch_progress_sync_controls.dart';
+import '../../ui/watch_room_chat.dart';
 import 'watch_playback_coordinator.dart';
 import '../../ui/app_controls.dart';
 import '../../ui/app_loader.dart';
@@ -434,6 +435,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     fit: StackFit.expand,
                     children: <Widget>[
                       controller.surface,
+                      if(_watchClient!=null && widget.watchRoomId!=null) WatchLiveDanmaku(client:_watchClient!, roomId:widget.watchRoomId!),
                       // S17: danmaku sits above the video but below the chrome.
                       DanmakuOverlay(
                         comments: state.danmakuComments,
@@ -514,6 +516,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           bottom: AppSpacing.sm,
                           child: nextUp,
                         ),
+                      if(_watchClient!=null && widget.watchRoomId!=null && !state.locked)
+                        Positioned(left:8,top:46,child:WatchChatButton(compact:true,controlsVisible:chrome && _controlsVisible,client:_watchClient!,roomId:widget.watchRoomId!)),
                       if (widget.watchRoomId != null)
                         _watchStatusBar(chromeVisible: chrome && _controlsVisible),
                       if (state.locked)
@@ -2242,6 +2246,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         // (set only after open() returns) let a fast-opening source init the VO
         // with no WinID, which aborts on assertion-enabled libmpv builds.
         controller.surface,
+        if(_watchClient!=null && widget.watchRoomId!=null) WatchLiveDanmaku(client:_watchClient!,roomId:widget.watchRoomId!),
         // S17: danmaku above the video, below gestures / bars / subtitles.
         if (state.ready)
           Positioned.fill(
@@ -2355,6 +2360,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           // Keep its three buttons above that decorative hit target.
           Positioned.fill(child: _fade(_landscapeTransport(controller, state))),
         ],
+        if(_watchClient!=null && widget.watchRoomId!=null && !state.locked)
+          Positioned(left:12,top:54,child:WatchChatButton(compact:true,controlsVisible:_controlsVisible,client:_watchClient!,roomId:widget.watchRoomId!)),
         if (widget.watchRoomId != null)
           _watchStatusBar(chromeVisible: !state.locked && _controlsVisible),
         // S16 lock: gestures and bars are suppressed; only unlock stays live.

@@ -285,6 +285,20 @@ void main() {
     },
   );
 
+  test('room chat echoes once, leaves playback alone and clears at room end', () async {
+    await pair();
+    final revision=guest.room!.playback.revision;
+    final live=guest.liveChat.first;
+    await owner.sendChat('同房弹幕');
+    expect((await live).text,'同房弹幕');
+    expect(guest.chat.value.single.memberId,owner.memberId);
+    expect(guest.room!.playback.revision,revision);
+    await owner.end();
+    await _until(()=>guest.room==null,'room ended at guest');
+    expect(owner.chat.value,isEmpty);
+    expect(guest.chat.value,isEmpty);
+  });
+
   test('owner alone manages kick, ban and room termination', () async {
     await pair();
     final code = owner.room!.code;
