@@ -14,15 +14,18 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     required this.roomId,
     required this.itemId,
     String? mediaSourceId,
+    this.onBufferedStall,
+    this.stallTimeout = const Duration(seconds: 15),
   }) : mediaSourceId = mediaSourceId ?? client.room?.media.mediaSourceId,
+       _openedAt = client.serverNowMs,
        _lastBuffering = controller.state.buffering {
     final room = client.room;
+    final start =
+        room?.playback.targetAt(client.serverNowMs, room.media.runTimeMs) ?? 0;
+    _heldPosition = start; // openPaused already requested this fixed target.
+    _observeStartOfFile = start == 0;
     controller.enableWatchTogether(
-      startAt: Duration(
-        milliseconds:
-            room?.playback.targetAt(client.serverNowMs, room.media.runTimeMs) ??
-            0,
-      ),
+      startAt: Duration(milliseconds: start),
       command: _request,
       onRateRejected: () => _setNotice('一起看时播放速度固定为 1 倍'),
       canPlay: () =>
@@ -32,6 +35,8 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
           client.room?.roomId == roomId &&
           client.room?.media.itemId == itemId &&
           client.room?.media.mediaSourceId == this.mediaSourceId &&
+          (_applyingRevision == null ||
+              client.room?.playback.revision == _applyingRevision) &&
           client.room?.playback.state == 'playing' &&
           client.serverNowMs >= (client.room?.playback.serverTime ?? 0),
       onSleep: () {
@@ -46,6 +51,13 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   final PlayerController controller;
   final String roomId, itemId;
   final String? mediaSourceId;
+  final int _openedAt;
+  final VoidCallback? onBufferedStall;
+  final Duration stallTimeout;
+  Duration? _stallPosition;
+  int _stallSince = 0;
+  late bool _observeStartOfFile;
+  int? _firstMediaPosition;
   Timer? _timer;
   bool _foreground = true,
       _started = false,
@@ -57,12 +69,20 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
   String? get notice => _notice;
   bool get active => !_closed && client.room?.roomId == roomId;
   bool _lastBuffering;
+  int? _applyingRevision, _heldPosition;
+  bool _playRequestedWhileBuffering = false;
+  bool _correctingDrift = false;
+  int _advancesNeeded = 0;
+  Duration? _observedPosition;
   String? _lastStatus;
   int _lastRevision = -1, _lastStatusAt = 0;
   final Stopwatch _clock = Stopwatch()..start();
   Future<void> start() async {
     if (_closed || _started) return;
     _started = true;
+    // A slow paused-open can complete without a buffering edge. Let that
+    // stream render before chasing time elapsed during its initial open.
+    if (client.serverNowMs - _openedAt > 2000) _waitForProgress();
     _timer = Timer.periodic(
       const Duration(milliseconds: 500),
       (_) => unawaited(_sync()),
@@ -92,9 +112,15 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     // Track the actual buffering edge, independently of the last status sent.
     // Applying room state also notifies the controller; treating those repeated
     // notifications as new buffering would keep the sync microtask loop alive.
+    if (_observeStartOfFile && _firstMediaPosition == null) {
+      final position = controller.engineSnapshot.position.inMilliseconds;
+      if (position > 0) _firstMediaPosition = position;
+    }
     final buffering = controller.state.buffering;
     if (buffering == _lastBuffering) return;
     _lastBuffering = buffering;
+    _playRequestedWhileBuffering = false;
+    if (buffering) _waitForProgress();
     final room = client.room;
     if (_started &&
         !_closed &&
@@ -107,10 +133,27 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
     }
   }
 
+  void _waitForProgress() {
+    _advancesNeeded = 2;
+    _observedPosition = null;
+  }
+
+  void _observeProgress() {
+    if (_advancesNeeded == 0) return;
+    final sample = controller.engineSnapshot;
+    if (sample.buffering || !sample.playing) return;
+    final previous = _observedPosition;
+    _observedPosition = sample.position;
+    if (previous == null) return;
+    if (sample.position > previous) _advancesNeeded--;
+    if (sample.position < previous) _advancesNeeded = 2;
+  }
+
   void setForeground(bool active) {
     if (_closed || _foreground == active) return;
     _foreground = active;
     _lastStatus = null;
+    _stallPosition = null;
     if (!active) {
       client.reportStatus(
         'away',
@@ -155,6 +198,10 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
         room.roomId != roomId ||
         room.media.itemId != itemId ||
         room.media.mediaSourceId != mediaSourceId) {
+      _stallPosition = null;
+      _heldPosition = null;
+      _playRequestedWhileBuffering = false;
+      _correctingDrift = false;
       if (state.ready) {
         await controller.applyWatchState(
           playing: false,
@@ -171,6 +218,9 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       return;
     }
     if (!state.ready) {
+      _stallPosition = null;
+      _heldPosition = null;
+      _playRequestedWhileBuffering = false;
       _reportStatus(
         state.error != null ? 'error' : 'loading',
         room.playback.revision,
@@ -179,13 +229,21 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       return;
     }
     final playback = room.playback;
+    _applyingRevision = playback.revision;
     final target = playback.targetAt(client.serverNowMs, room.media.runTimeMs);
     final delta = target - state.position.inMilliseconds;
-    if (playback.state == 'waiting') {
+    final hold =
+        playback.state != 'playing' || client.serverNowMs < playback.serverTime;
+    if (hold) {
+      _playRequestedWhileBuffering = false;
+      final seek = _heldPosition != target && delta.abs() > 100;
+      _stallPosition = null;
+      if (_heldPosition != target) _heldPosition = null;
+      if (seek) _observeStartOfFile = false;
       await controller.applyWatchState(
         playing: false,
         position: Duration(milliseconds: target),
-        seek: delta.abs() > 100,
+        seek: seek,
       );
       if (_closed ||
           !_foreground ||
@@ -196,6 +254,7 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
           client.room?.playback.revision != playback.revision) {
         return;
       }
+      if (seek) _heldPosition = target;
       state = controller.state;
       if (!state.ready) return;
     }
@@ -215,28 +274,104 @@ class WatchPlaybackCoordinator extends ChangeNotifier {
       playback.revision,
       controller.state.position.inMilliseconds,
     );
-    if (playback.state == 'waiting') return;
-    if (playback.state != 'playing' ||
-        client.serverNowMs < playback.serverTime) {
+    if (hold) return;
+    if (_heldPosition == playback.positionMs) _waitForProgress();
+    _heldPosition = null;
+    if (state.error != null || state.completed) {
+      _stallPosition = null;
       await controller.applyWatchState(
         playing: false,
-        position: Duration(milliseconds: target),
-        seek: delta.abs() > 100,
+        position: state.position,
+        seek: false,
       );
       return;
     }
-    final hardSeek = delta.abs() > 2000;
+    if (_needsStallCheck() && await _checkBufferedStall(playback.revision)) {
+      return;
+    }
+    if (state.buffering) {
+      // mpv may need play intent to fill a paused-open stream. Keep the
+      // request alive without restarting the decoder on every room tick.
+      if (!_playRequestedWhileBuffering) {
+        _waitForProgress();
+        await controller.applyWatchState(
+          playing: true,
+          position: state.position,
+          seek: false,
+        );
+        _playRequestedWhileBuffering =
+            controller.state.buffering &&
+            client.room?.playback.revision == playback.revision;
+      }
+      return;
+    }
+    _observeProgress();
+    if (_advancesNeeded == 0 && delta.abs() <= 250) _correctingDrift = false;
+    // A movie can start with timestamps well above zero. Seeking backwards
+    // into the gap at startup can feed the codec indefinitely without output.
+    final beforeFirstSample =
+        _observeStartOfFile && delta < 0 && target < (_firstMediaPosition ?? 0);
+    final hardSeek =
+        delta.abs() > 2000 &&
+        _advancesNeeded == 0 &&
+        !_correctingDrift &&
+        !beforeFirstSample;
     final rate = hardSeek || delta.abs() <= 250
         ? 1.0
         : delta > 0
         ? 1.05
         : 0.95;
+    if (hardSeek) {
+      _observeStartOfFile = false;
+      _waitForProgress();
+    }
     await controller.applyWatchState(
-      playing: !state.buffering && state.error == null && !state.completed,
+      playing: true,
       position: Duration(milliseconds: target),
       rate: rate,
       seek: hardSeek,
     );
+    if (hardSeek) _correctingDrift = true;
+  }
+
+  bool _needsStallCheck() {
+    if (onBufferedStall == null) return false;
+    final now = _clock.elapsedMilliseconds;
+    final position = controller.engineSnapshot.position;
+    if (_stallPosition != position) {
+      _stallPosition = position;
+      _stallSince = now;
+      return false;
+    }
+    if (now - _stallSince < stallTimeout.inMilliseconds) return false;
+    _stallSince = now;
+    return true;
+  }
+
+  Future<bool> _checkBufferedStall(int revision) async {
+    final position = controller.engineSnapshot.position;
+    final stats = await controller.readStats();
+    final room = client.room;
+    if (_closed ||
+        !_foreground ||
+        !client.connected ||
+        room?.roomId != roomId ||
+        room?.media.itemId != itemId ||
+        room?.media.mediaSourceId != mediaSourceId ||
+        room?.playback.revision != revision ||
+        room?.playback.state != 'playing') {
+      return true;
+    }
+    // Empty input is a normal refill. Reopen only a stalled local decoder
+    // with media already buffered, independently of mpv's buffering flag.
+    if (controller.engineSnapshot.position != position ||
+        controller.state.error != null ||
+        controller.state.completed ||
+        (stats.cacheSeconds ?? 0) < 3) {
+      return false;
+    }
+    onBufferedStall!();
+    return true;
   }
 
   void _reportStatus(String status, int revision, int position) {

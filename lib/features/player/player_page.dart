@@ -75,6 +75,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   WatchPlaybackCoordinator? _watchCoordinator;
   bool _watchChanging = false;
   bool _watchCompletionRequested = false;
+  bool _retriedBufferedStall = false;
   String? _watchShownNotice;
   PlayerController? _controller;
   bool _redirecting = false;
@@ -1800,6 +1801,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _watchCoordinator = WatchPlaybackCoordinator(
           client: _watchClient!,
           controller: controller,
+          onBufferedStall: () => unawaited(_recoverBufferedStall(controller)),
           roomId: widget.watchRoomId!,
           itemId: widget.itemId,
           mediaSourceId: widget.preferredSourceId,
@@ -1875,13 +1877,29 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
+  Future<void> _recoverBufferedStall(PlayerController controller) async {
+    if (!mounted || _leaving || _redirecting || controller != _controller) {
+      return;
+    }
+    if (!_retriedBufferedStall) {
+      _retriedBufferedStall = true;
+      await _reload(recoveringStall: true);
+      return;
+    }
+    await _watchCoordinator?.close();
+    if (mounted && controller == _controller && !_leaving) {
+      setState(() => _fatal = '视频已有缓存，但播放进度没有前进。请重试或返回房间。');
+    }
+  }
+
   /// Retrying re-negotiates the session, so it rebuilds the controller instead
   /// of calling `load()` again: the reporter latches "already stopped" after
   /// its final report, so a reused one would either leave the previous
   /// `PlaySessionId` without `Sessions/Playing/Stopped` (contract §3.6) or
   /// silence the new session. Disposing first sends that `Stopped` and frees
   /// the engine exactly once (contract §10.9 c).
-  Future<void> _reload() async {
+  Future<void> _reload({bool recoveringStall = false}) async {
+    if (!recoveringStall) _retriedBufferedStall = false;
     _watchClient?.removeListener(_watchRoomChanged);
     _watchClient = null;
     _watchCoordinator?.removeListener(_watchNoticeChanged);
@@ -2255,13 +2273,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             right: 0,
             child: _fade(_landscapeRightRail(controller, state)),
           ),
-          Positioned.fill(child: _fade(_landscapeTransport(controller, state))),
           Positioned(
             bottom: 0,
             left: 0,
             right: 0,
             child: _fade(_landscapeBottomBar(controller, state)),
           ),
+          // On a short screen the bottom gradient reaches the transport row.
+          // Keep its three buttons above that decorative hit target.
+          Positioned.fill(child: _fade(_landscapeTransport(controller, state))),
         ],
         // S16 lock: gestures and bars are suppressed; only unlock stays live.
         if (state.locked)

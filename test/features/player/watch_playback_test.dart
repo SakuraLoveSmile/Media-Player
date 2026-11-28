@@ -87,7 +87,28 @@ class RoomEngine extends FakePlaybackEngine implements PausedOpenEngine {
   int pausedOpens = 0;
   Completer<void>? seekGate;
   Completer<void>? seekStarted;
+  Completer<PlaybackStats>? pendingStats;
+
+  @override
+  Future<PlaybackStats> readStats() async {
+    final current = await super.readStats();
+    return pendingStats?.future ?? current;
+  }
+
   bool bufferOnSeek = false;
+  bool playRequested = false;
+  @override
+  Future<void> play() async {
+    playRequested = true;
+    await super.play();
+  }
+
+  @override
+  Future<void> pause() async {
+    playRequested = false;
+    await super.pause();
+  }
+
   @override
   Future<void> openPaused(PlaybackPlan plan) async {
     pausedOpens++;
@@ -257,6 +278,259 @@ void main() {
     await sync.start();
     expect(engine.playCalls, 0);
     expect(player.state.playing, isFalse);
+  });
+
+  test(
+    'a slow paused-open can play before its first drift correction',
+    () async {
+      final sync = bind();
+      await player.load();
+      client.now += 18000;
+      client.current = makeRoom(state: 'playing');
+      await sync.start();
+      expect(engine.playRequested, isTrue);
+      expect(engine.seeks, isEmpty);
+    },
+  );
+
+  test(
+    'a paused open at zero preserves the first playable timestamp',
+    () async {
+      client.current = makeRoom(state: 'waiting', position: 0);
+      final sync = bind();
+      await player.load();
+      const first = Duration(seconds: 12);
+      engine.emit(const PlaybackSnapshot(position: first));
+      await settle(() => player.state.position == first);
+      await sync.start();
+      expect(engine.seeks, isEmpty);
+      client.update(makeRoom(state: 'playing', position: 0, revision: 2));
+      for (var i = 1; i <= 4; i++) {
+        client.now += 500;
+        engine.emit(
+          PlaybackSnapshot(
+            position: first + Duration(milliseconds: i * 500),
+            playing: true,
+          ),
+        );
+        client.notifyListeners();
+        await settle();
+      }
+      expect(engine.seeks, isEmpty);
+      client.now += 12000;
+      engine.emit(
+        const PlaybackSnapshot(position: Duration(seconds: 26), playing: true),
+      );
+      await settle(() => player.state.position.inSeconds == 26);
+      client.notifyListeners();
+      await settle(() => engine.seeks.isNotEmpty);
+      expect(engine.seeks, [const Duration(seconds: 14)]);
+    },
+  );
+
+  test(
+    'only confirmed cached media with stalled output requests a local retry',
+    () async {
+      var retries = 0;
+      final sync = coordinator = WatchPlaybackCoordinator(
+        client: client,
+        controller: player,
+        roomId: 'room',
+        itemId: 'movie',
+        stallTimeout: Duration.zero,
+        onBufferedStall: () {
+          retries++;
+        },
+      );
+      await player.load();
+      client.current = makeRoom(state: 'playing');
+      await sync.start();
+      client.notifyListeners();
+      await settle(() => engine.statsCalls > 0);
+      expect(retries, 0);
+      engine.stats = const PlaybackStats(cacheSeconds: 30);
+      sync.setForeground(false);
+      client.notifyListeners();
+      await settle();
+      expect(retries, 0);
+      sync.setForeground(true);
+      await settle();
+      client.notifyListeners();
+      await settle(() => retries == 1);
+      expect(client.commands, isEmpty);
+    },
+  );
+
+  test('a newer pause supersedes a pending cached-stall check', () async {
+    var retries = 0;
+    final sync = coordinator = WatchPlaybackCoordinator(
+      client: client,
+      controller: player,
+      roomId: 'room',
+      itemId: 'movie',
+      stallTimeout: Duration.zero,
+      onBufferedStall: () {
+        retries++;
+      },
+    );
+    await player.load();
+    client.current = makeRoom(state: 'playing');
+    await sync.start();
+    engine.pendingStats = Completer<PlaybackStats>();
+    client.notifyListeners();
+    await settle(() => engine.statsCalls > 0);
+    client.update(makeRoom(revision: 2));
+    engine.pendingStats!.complete(const PlaybackStats(cacheSeconds: 30));
+    await settle(() => !player.state.playing);
+    expect(retries, 0);
+    expect(client.commands, isEmpty);
+  });
+
+  for (final refill in [1000, 4000]) {
+    test('a moving room allows a ${refill}ms refill and catches up', () async {
+      final sync = bind();
+      await player.load();
+      var position = 10000;
+      var readyAt = refill;
+      var seeksSeen = 0;
+      var firstAdvance = 0;
+      final seeksDuringRefill = <int>[];
+      engine.bufferOnSeek = true;
+      engine.emit(
+        PlaybackSnapshot(
+          position: Duration(milliseconds: position),
+          buffering: true,
+        ),
+      );
+      await settle(() => player.state.buffering);
+      client.current = makeRoom(state: 'playing');
+      await sync.start();
+      for (var elapsed = 500; elapsed <= 120000; elapsed += 500) {
+        client.now = 100000 + elapsed;
+        final buffering = elapsed < readyAt;
+        if (!buffering && engine.playRequested) {
+          position += (500 * player.state.rate).round();
+          if (firstAdvance == 0) firstAdvance = elapsed;
+        }
+        engine.emit(
+          PlaybackSnapshot(
+            position: Duration(milliseconds: position),
+            playing: engine.playRequested,
+            buffering: buffering,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        client.notifyListeners();
+        await Future<void>.delayed(Duration.zero);
+        if (engine.seeks.length > seeksSeen) {
+          if (buffering) seeksDuringRefill.add(elapsed);
+          position = engine.seeks.last.inMilliseconds;
+          readyAt = elapsed + refill;
+          seeksSeen = engine.seeks.length;
+        }
+        if (elapsed == 12000) {
+          expect(seeksDuringRefill, isEmpty);
+          expect(firstAdvance, inInclusiveRange(1, 12000));
+        }
+      }
+      expect(engine.seeks.length, refill == 4000 ? 1 : 0);
+      expect((130000 - position).abs(), lessThanOrEqualTo(250));
+      expect(client.commands, isEmpty);
+      expect(client.statuses.map((s) => s.status), contains('buffering'));
+    });
+  }
+
+  test(
+    'a held room target is applied once despite stale engine positions',
+    () async {
+      final sync = bind();
+      await player.load();
+      engine.bufferOnSeek = true;
+      client.current = makeRoom(state: 'waiting', position: 30000);
+      await sync.start();
+      for (var i = 0; i < 5; i++) {
+        engine.emit(
+          const PlaybackSnapshot(
+            position: Duration(seconds: 10),
+            buffering: true,
+          ),
+        );
+        await settle();
+        client.notifyListeners();
+        await settle();
+      }
+      expect(engine.seeks, [const Duration(seconds: 30)]);
+      expect(client.statuses.map((s) => s.status), isNot(contains('ready')));
+      client.update(makeRoom(state: 'paused', revision: 2, position: 50000));
+      await settle();
+      expect(engine.seeks.last, const Duration(seconds: 50));
+      expect(engine.playCalls, 0);
+    },
+  );
+
+  test(
+    'a member still buffering at the room deadline can start later',
+    () async {
+      final sync = bind();
+      await player.load();
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(seconds: 10),
+          buffering: true,
+        ),
+      );
+      await settle(() => player.state.buffering);
+      client.current = makeRoom(state: 'waiting');
+      await sync.start();
+      client.now += 15000;
+      client.update(
+        makeRoom(state: 'playing', revision: 2, anchor: client.now + 500),
+      );
+      await settle();
+      expect(engine.playCalls, 0);
+      client.now += 5000;
+      client.notifyListeners();
+      await settle();
+      expect(engine.playRequested, isTrue);
+      for (var i = 0; i < 3; i++) {
+        engine.emit(
+          const PlaybackSnapshot(
+            position: Duration(seconds: 10),
+            buffering: true,
+          ),
+        );
+        await settle();
+        client.notifyListeners();
+        await settle();
+      }
+      expect(engine.playCalls, 1);
+      expect(engine.seeks, isEmpty);
+      // The remote pause must cancel play intent even if the native player
+      // still says playing=false while blocked on input.
+      client.update(makeRoom(state: 'paused', revision: 3));
+      await settle(() => !engine.playRequested);
+      expect(client.statuses.map((s) => s.status), isNot(contains('ready')));
+    },
+  );
+
+  test('a newer seek and pause supersede a pending seek', () async {
+    final sync = bind();
+    await player.load();
+    engine.seekStarted = Completer<void>();
+    engine.seekGate = Completer<void>();
+    client.current = makeRoom(state: 'playing', position: 30000);
+    final starting = sync.start();
+    await engine.seekStarted!.future;
+    client.update(makeRoom(state: 'waiting', revision: 2, position: 40000));
+    client.update(makeRoom(state: 'paused', revision: 3, position: 50000));
+    engine.seekGate!.complete();
+    await starting;
+    expect(engine.seeks, [
+      const Duration(seconds: 30),
+      const Duration(seconds: 50),
+    ]);
+    expect(engine.playCalls, 0);
+    expect(client.commands, isEmpty);
   });
 
   test(

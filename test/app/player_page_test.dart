@@ -540,6 +540,20 @@ void main() {
     expect(engine.pauseCalls, 1);
   });
 
+  testWidgets('short landscape keeps the centre of the play button tappable', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(794, 305));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpPlayer(tester, legacyRoute: true);
+    await tester.tap(find.byKey(const Key('player-play-toggle')));
+    await tester.pump();
+    expect(engine.playCalls, 1);
+    await tester.tap(find.byKey(const Key('player-play-toggle')));
+    await tester.pump();
+    expect(engine.pauseCalls, 1);
+  });
+
   testWidgets('a video opens without popping the controls open', (
     tester,
   ) async {

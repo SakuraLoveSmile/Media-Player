@@ -397,6 +397,9 @@ class PlayerController extends ChangeNotifier {
   Future<void> _watchApplications = Future<void>.value();
   bool get watchSynchronized => _watchCommand != null;
 
+  /// The engine observation, independent of a room seek's requested position.
+  PlaybackSnapshot get engineSnapshot => _engine.snapshot;
+
   /// Installed before load so a room never briefly uses personal resume state.
   void enableWatchTogether({
     required Duration startAt,
@@ -455,8 +458,9 @@ class PlayerController extends ChangeNotifier {
             : 1 << 52,
       ),
     );
+    final shouldPause = !playing && (_state.playing || !_userPaused);
     _userPaused = !playing;
-    if (!playing && _state.playing) await _engine.pause();
+    if (shouldPause) await _engine.pause();
     if (!current()) return;
     if (seek) {
       await _engine.seekTo(target);
