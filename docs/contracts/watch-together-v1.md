@@ -4,12 +4,12 @@
 
 ## 传输与认证
 
-API前缀 `/watch/v1`；HTTPS（loopback/LAN调试允许HTTP）。服务端配置 EMBY_URL、EMBY_SERVER_ID，绝不接受客户端指定上游URL；REST头 `X-Emby-Token`、`X-Emby-User-Id`、`X-Emby-Server-Id`。服务端用固定Emby `/Users/Me`核验真实用户身份且Id匹配，读取Policy判管理员；`/Users/{userId}/Items/{itemId}`检查CanPlay!==false、PlayAccess!==None、Movie/Episode及选中MediaSources归属。需要更严格播放访问时调用PlaybackInfo，不能信客户端title/时长。拒绝重定向，不记录token/房间码/票据。
+API前缀 `/watch/v1`；HTTPS（loopback/LAN调试允许HTTP）。服务端配置 EMBY_URL、EMBY_SERVER_ID，绝不接受客户端指定上游URL；REST头 `X-Emby-Token`、`X-Emby-User-Id`、`X-Emby-Server-Id`。服务端用固定 Emby 的身份接口核验令牌归属并与声明的 Id 比对。默认使用 `/Users/Me`；Emby 4.10.2.0 配置 `EMBY_IDENTITY_MODE=plugin` 后使用 `/MediaPlayer/WatchIdentity`，其身份取自 Emby 已认证请求。插件模式同时检查播放策略与用户可见媒体库中的精确条目（按 Id 查询列表）；拒绝不可见影片。读取 Policy 判管理员；`/Users/{userId}/Items/{itemId}`检查CanPlay!==false、PlayAccess!==None、Movie/Episode及选中MediaSources归属。需要更严格播放访问时调用PlaybackInfo，不能信客户端title/时长。拒绝重定向，不记录token/房间码/票据。
 
 服务仅内存保存房间与成员token，离开/到期清理；最多50房间、普通4人/管理员20人、24h到期。房间码6位无歧义大写字母数字，不公开列房。匿名只有health；不返回原userId/token/endpoint。
 
 REST返回成功HTTP200 `{ "data": {...} }`；错误相应4xx/5xx `{ "error": {"code":"...","message":"..."} }`。未授权401、权限403、房间失效404、满房/版本冲突409、参数400、限流429、上游不可用503。message固定安全文案，不带URL或异常正文。REST只接受JSON有界body(16KiB)。所有变更异步鉴权结束后复核房间、成员、revision，目标加入失败不离开旧房。
-上游失败归因（错误体仍只有`code`/`message`，不含上游URL、token或异常正文）：连接/请求/读响应超时 `EMBY_TIMEOUT` 503「媒体服务器响应超时」；`TlsException`/`SocketException`/`HttpException` `EMBY_UNREACHABLE` 503「无法连接媒体服务器」；上游非200（401/403/404除外）`EMBY_UPSTREAM_ERROR` 502「媒体服务器返回错误」；JSON解析失败、顶层形状不符或响应超过1MiB `EMBY_BAD_RESPONSE` 502「媒体服务器响应异常」；`/Users/Me` 返回404 `EMBY_CONFIG` 503「服务端媒体服务器地址配置无效」。条目路径404仍为`ITEM_FORBIDDEN` 403，401/403仍为`AUTH_INVALID` 401，其它未知异常仍为`EMBY_UNAVAILABLE` 503「媒体服务器暂不可用」。新增code只细分上游失败原因，不改变原有code的含义与语义。
+上游失败归因（错误体仍只有`code`/`message`，不含上游URL、token或异常正文）：连接/请求/读响应超时 `EMBY_TIMEOUT` 503「媒体服务器响应超时」；`TlsException`/`SocketException`/`HttpException` `EMBY_UNREACHABLE` 503「无法连接媒体服务器」；上游非200（401/403/404除外）`EMBY_UPSTREAM_ERROR` 502「媒体服务器返回错误」；JSON解析失败、顶层形状不符或响应超过1MiB `EMBY_BAD_RESPONSE` 502「媒体服务器响应异常」；配置的身份接口返回404 `EMBY_CONFIG` 503「服务端媒体服务器地址配置无效」。条目路径404仍为`ITEM_FORBIDDEN` 403，401/403仍为`AUTH_INVALID` 401，其它未知异常仍为`EMBY_UNAVAILABLE` 503「媒体服务器暂不可用」。新增code只细分上游失败原因，不改变原有code的含义与语义。
 
 超时预算为同一会话内稳定的预算，不改变任何协议数据结构：服务端上游连接、请求与读响应默认8秒，可由构造参数调整；客户端health 8秒、房间读写与票据30秒、WebSocket握手15秒。
 

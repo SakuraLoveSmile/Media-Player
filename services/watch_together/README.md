@@ -11,6 +11,20 @@ EMBY_URL='http://your-emby:8096' EMBY_SERVER_ID='your-server-id' \
 
 `EMBY_URL` 必须是管理员配置且信任的 Emby 地址（支持 `/emby` 前缀），不能含账号、query 或 fragment。`EMBY_SERVER_ID` 必须匹配该 Emby 的 Id。服务使用成员自己的会话核实身份和媒体版本权限，不需要 Emby 管理员 API Key。不要把服务暴露为任意上游代理。
 
+## Emby Server 4.10.2.0 的登录核验
+
+此版本的 `GET /Users/Me` 会返回 500。`GET /Users/{Id}` 读取指定账号的资料，管理员可读取其他账号，无法用它证明令牌归属。仓库附带的 Emby 插件从 Emby 已认证请求中取得当前用户，只返回用户 ID、昵称、管理员标记及播放权限标记。服务按该账号可见媒体库校验影片。客户端沿用已有登录。
+
+1. 在具有 .NET 8 SDK 的机器上，准备与服务器相同版本的 Emby 程序目录（包含 `MediaBrowser.Controller.dll` 等程序集）。从仓库根目录执行：
+
+   ```sh
+   dotnet build services/emby_watch_identity/WatchIdentity.csproj -c Release -p:EmbyServerDir=/absolute/path/to/emby/system
+   ```
+
+2. 将产物 `services/emby_watch_identity/bin/Release/net6.0/MediaPlayer.WatchIdentity.dll` 复制到 **Emby 数据目录**下的 `plugins/`，安排重启 Emby 使插件加载。重启会中断当前播放。
+3. 升级一起看服务至含本修复的版本，将其环境变量设为 `EMBY_IDENTITY_MODE=plugin` 并重建该容器。此模式向固定的 Emby 地址请求 `GET /MediaPlayer/WatchIdentity`。插件缺失时返回配置错误；令牌失效或用户不匹配时拒绝入房。现有支持 `/Users/Me` 的上游继续使用默认 `legacy` 模式。
+4. 使用两个独立账号验证建房、加入、起播、互相暂停。需要回退时恢复原一起看镜像和环境，重建一起看容器；在维护窗口移除该 DLL 并重启 Emby。一起看容器重建会结束内存房间。
+
 ## 使用预构建镜像
 
 MediaPlayer 发布流程额外构建一起看服务镜像，发布到 GHCR：
@@ -67,7 +81,7 @@ docker run -d --name media-player-watch --restart unless-stopped \
 | `EMBY_UNREACHABLE` | 503 | 无法建立到 Emby 的连接（TLS/DNS/连接被拒/HTTP 层错误） | 从容器内测试 `EMBY_URL`（含 `/emby` 前缀）、核对协议与端口、确认证书对域名有效且容器信任该 CA；容器内 `127.0.0.1` 指向容器自身 |
 | `EMBY_UPSTREAM_ERROR` | 502 | Emby 返回非 200（401/403/404 已单独归因） | 查看 Emby 日志与响应体，确认 Emby 服务健康、反代未拦截；核对服务与 Emby 的版本兼容性 |
 | `EMBY_BAD_RESPONSE` | 502 | 响应不是预期 JSON、顶层形状不符或超过 1MiB | 确认 `EMBY_URL` 指向 Emby 本体而不是欢迎页/门户页或另一套 API；检查反代是否改写了响应 |
-| `EMBY_CONFIG` | 503 | `/Users/Me` 返回 404，通常是地址配置错误 | 核对 `EMBY_URL`（含 `/emby` 前缀）与 `EMBY_SERVER_ID` 是否指向同一台 Emby；确认该 Emby 未禁用 `/Users/Me` |
+| `EMBY_CONFIG` | 503 | 配置的身份接口返回 404，通常是地址配置错误 | 核对 `EMBY_URL`（含 `/emby` 前缀）与 `EMBY_SERVER_ID` 是否指向同一台 Emby；核对身份模式及对应接口，插件模式还需检查 Emby 已加载 DLL |
 | `EMBY_UNAVAILABLE` | 503 | 其它未归因的上游异常 | 查看服务日志中的错误类型与 Emby 侧状态；保持与上一可用镜像一致的配置 |
 | `AUTH_INVALID` | 401 | Emby 会话已失效、身份或服务器 ID 不匹配、上游 401/403 | 让成员在客户端重新登录绑定的 Emby；确认 `EMBY_SERVER_ID` 与该服务器一致 |
 | `ITEM_FORBIDDEN` | 403 | 成员对该影片或版本无权限，或条目路径 404、无可用播放源、时长不可用 | 在 Emby 中确认该成员可播放此影片与所选版本；确认影片未被删除或移出媒体库 |
@@ -84,14 +98,23 @@ docker run -d --name media-player-watch --restart unless-stopped \
 3. 选择电影/剧集单集及版本创建房间，或从详情/季页的“一起看”按钮带入选片；将六位房间码告诉朋友。
 4. 成员加入后点“开始放映”，加载就绪后统一开始；任何成员可播放/暂停/拖动/换片。退出播放器保留房间，点“离开房间”才退房；房主可移出成员或解散。
 
-Nginx HTTPS 站点的代理片段（放入已有、配置有效证书的 `server` 内，不自动修改证书/防火墙）：
+Nginx 需要区分房间 API 的普通 HTTP 请求和 WebSocket 握手。在 `http` 上下文加入下面的映射。若站点配置文件由 `http` 下的 `include` 引入，可以放在该文件的 `server` 块前。
+
+```nginx
+map $http_upgrade $mp_watch_connection {
+    default upgrade;
+    ''      close;
+}
+```
+
+将下面的 `location` 放入已配置证书的 HTTPS `server`，使普通建房和加入请求能够传递 JSON 请求体。
 
 ```nginx
 location /watch/v1/ {
     proxy_pass http://127.0.0.1:18444;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
+    proxy_set_header Connection $mp_watch_connection;
     proxy_set_header Host $host;
     proxy_read_timeout 90s;
     proxy_send_timeout 90s;

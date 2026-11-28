@@ -1032,6 +1032,99 @@ void main() {
       expect(a.closed.isCompleted, false);
     },
   );
+  test('plugin identity is bound to the bearer and fails closed', () async {
+    var status = HttpStatus.ok;
+    final upstream = await _startUpstream((request) async {
+      expect(request.headers.value('X-Emby-Token'), 'owner-session');
+      expect(request.headers.value('X-Emby-User-Id'), isNull);
+      request.response.statusCode = status;
+      await _jsonResponse(request, {
+        'Id': 'owner',
+        'Name': 'Fixture',
+        'Policy': {'IsAdministrator': false},
+      });
+    });
+    addTearDown(upstream.close);
+    final verifier = EmbyWatchVerifier(
+      baseUrl: upstream.url.replace(path: '/emby'),
+      serverId: 'server',
+      useIdentityPlugin: true,
+    );
+    Future<WatchIdentity> verify(String id) =>
+        verifier.verify(token: 'owner-session', userId: id, serverId: 'server');
+    final owner = await verify('owner');
+    expect(owner.userId, 'owner');
+    expect(owner.isAdmin, isFalse);
+    expect((await _failureOf(verify('other'))).code, 'AUTH_INVALID');
+    status = HttpStatus.unauthorized;
+    expect((await _failureOf(verify('owner'))).code, 'AUTH_INVALID');
+    status = HttpStatus.notFound;
+    expect((await _failureOf(verify('owner'))).code, 'EMBY_CONFIG');
+    expect(
+      upstream.seen,
+      List.filled(4, 'GET /emby/MediaPlayer/WatchIdentity?'),
+    );
+  });
+
+  test(
+    'Emby plugin mode requires playback permission and library visibility',
+    () async {
+      var allowsPlayback = false;
+      var visible = false;
+      final upstream = await _startUpstream((request) async {
+        if (request.uri.path == '/MediaPlayer/WatchIdentity') {
+          return _jsonResponse(request, {
+            'Id': 'u',
+            'Name': 'Member',
+            'Policy': {'EnableMediaPlayback': allowsPlayback},
+          });
+        }
+        expect(request.uri.path, '/Users/u/Items');
+        expect(request.uri.queryParameters, {
+          'Ids': 'movie',
+          'Recursive': 'true',
+          'Fields': 'MediaSources',
+        });
+        await _jsonResponse(request, {
+          'Items': [
+            if (visible)
+              {
+                'Id': 'movie',
+                'Type': 'Movie',
+                'Name': 'Movie',
+                'RunTimeTicks': 10000000,
+                'MediaSources': [
+                  {'Id': 's1', 'SupportsDirectPlay': true},
+                ],
+              },
+          ],
+        });
+      });
+      addTearDown(upstream.close);
+      final verifier = EmbyWatchVerifier(
+        baseUrl: upstream.url,
+        serverId: 'server',
+        useIdentityPlugin: true,
+      );
+      Future<WatchIdentity> verify() =>
+          verifier.verify(token: 'session', userId: 'u', serverId: 'server');
+      final blocked = await verify();
+      expect(
+        (await _failureOf(verifier.media(blocked, 'movie', null))).code,
+        'ITEM_FORBIDDEN',
+      );
+      expect(upstream.seen.length, 1);
+      allowsPlayback = true;
+      final member = await verify();
+      expect(
+        (await _failureOf(verifier.media(member, 'movie', null))).code,
+        'ITEM_FORBIDDEN',
+      );
+      visible = true;
+      expect((await verifier.media(member, 'movie', null)).mediaSourceId, 's1');
+    },
+  );
+
   test('Emby verifier reports EMBY_TIMEOUT when the upstream stalls', () async {
     final upstream = await _startUpstream((request) async {
       await Future<void>.delayed(const Duration(milliseconds: 300));
