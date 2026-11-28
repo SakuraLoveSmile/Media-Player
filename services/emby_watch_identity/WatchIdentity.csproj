@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>MediaPlayer.WatchIdentity</AssemblyName>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="MediaBrowser.Common" HintPath="$(EmbyServerDir)/MediaBrowser.Common.dll" Private="false" />
+    <Reference Include="MediaBrowser.Controller" HintPath="$(EmbyServerDir)/MediaBrowser.Controller.dll" Private="false" />
+    <Reference Include="MediaBrowser.Model" HintPath="$(EmbyServerDir)/MediaBrowser.Model.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="CheckEmbyReferences" BeforeTargets="ResolveReferences" Condition="!Exists('$(EmbyServerDir)/MediaBrowser.Controller.dll')">
+    <Error Text="Set EmbyServerDir to the directory containing Emby Server 4.10.2.0 assemblies." />
+  </Target>
+</Project>

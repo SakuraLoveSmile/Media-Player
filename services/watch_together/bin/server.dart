@@ -11,9 +11,19 @@ Future<void> main() async {
     exitCode = 64;
     return;
   }
+  final mode = env['EMBY_IDENTITY_MODE'] ?? 'legacy';
+  if (mode != 'legacy' && mode != 'plugin') {
+    stderr.writeln('EMBY_IDENTITY_MODE must be legacy or plugin.');
+    exitCode = 64;
+    return;
+  }
   try {
     final server = WatchServer(
-      verifier: EmbyWatchVerifier(baseUrl: Uri.parse(raw), serverId: id),
+      verifier: EmbyWatchVerifier(
+        baseUrl: Uri.parse(raw),
+        serverId: id,
+        useIdentityPlugin: mode == 'plugin',
+      ),
     );
     await server.start(
       address: InternetAddress(env['HOST'] ?? '127.0.0.1'),

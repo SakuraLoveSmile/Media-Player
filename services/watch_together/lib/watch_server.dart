@@ -11,9 +11,10 @@ class WatchIdentity {
     required this.token,
     required this.name,
     this.isAdmin = false,
+    this.canPlayMedia = true,
   });
   final String userId, serverId, token, name;
-  final bool isAdmin;
+  final bool isAdmin, canPlayMedia;
   @override
   String toString() => 'WatchIdentity(<private>)';
 }
@@ -70,10 +71,12 @@ class EmbyWatchVerifier implements WatchAuthVerifier {
     required Uri baseUrl,
     required this.serverId,
     this.timeout = const Duration(seconds: 8),
+    this.useIdentityPlugin = false,
   }) : baseUrl = _validBase(baseUrl);
   final Uri baseUrl;
   final String serverId;
   final Duration timeout;
+  final bool useIdentityPlugin;
   static Uri _validBase(Uri base) {
     if (!['http', 'https'].contains(base.scheme) ||
         base.host.isEmpty ||
@@ -167,7 +170,12 @@ class EmbyWatchVerifier implements WatchAuthVerifier {
       token: token,
       name: '',
     );
-    final user = await _request(candidate, '/Users/Me', configProbe: true);
+    // Both endpoints identify the bearer independently of the claimed userId.
+    final user = await _request(
+      candidate,
+      useIdentityPlugin ? '/MediaPlayer/WatchIdentity' : '/Users/Me',
+      configProbe: true,
+    );
     if (user['Id'] != userId ||
         user['Id'] is! String ||
         user['Name'] is! String) {
@@ -180,6 +188,9 @@ class EmbyWatchVerifier implements WatchAuthVerifier {
       token: token,
       name: user['Name'] as String,
       isAdmin: policy is Map && policy['IsAdministrator'] == true,
+      canPlayMedia:
+          !useIdentityPlugin ||
+          (policy is Map && policy['EnableMediaPlayback'] == true),
     );
   }
 
@@ -189,13 +200,36 @@ class EmbyWatchVerifier implements WatchAuthVerifier {
     String itemId,
     String? mediaSourceId,
   ) async {
-    // The item detail may already advertise a directly playable source, which
-    // lets the verifier skip the PlaybackInfo negotiation entirely.
-    final item = await _request(
-      identity,
-      '/Users/${Uri.encodeComponent(identity.userId)}/Items/'
-      '${Uri.encodeComponent(itemId)}?Fields=MediaSources',
-    );
+    if (!identity.canPlayMedia) {
+      throw const WatchFailure('ITEM_FORBIDDEN', '没有权限播放此影片', 403);
+    }
+    final itemsPath = '/Users/${Uri.encodeComponent(identity.userId)}/Items';
+    final Map<String, dynamic> item;
+    if (useIdentityPlugin) {
+      // On Emby 4.10 a direct item lookup can return metadata outside the
+      // user's libraries. The scoped list applies library visibility.
+      final query = Uri(
+        queryParameters: {
+          'Ids': itemId,
+          'Recursive': 'true',
+          'Fields': 'MediaSources',
+        },
+      ).query;
+      final result = await _request(identity, '$itemsPath?$query');
+      final items = result['Items'];
+      if (items is! List ||
+          items.length != 1 ||
+          items.single is! Map<String, dynamic> ||
+          items.single['Id'] != itemId) {
+        throw const WatchFailure('ITEM_FORBIDDEN', '没有权限播放此影片', 403);
+      }
+      item = items.single as Map<String, dynamic>;
+    } else {
+      item = await _request(
+        identity,
+        '$itemsPath/${Uri.encodeComponent(itemId)}?Fields=MediaSources',
+      );
+    }
     if (item['CanPlay'] == false ||
         item['PlayAccess'] == 'None' ||
         !['Movie', 'Episode'].contains(item['Type'])) {
