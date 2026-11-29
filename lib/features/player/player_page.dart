@@ -145,6 +145,36 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// the first live frame pops it open.
   bool _controlsVisible = false;
 
+  /// S83: whether the chrome may take pointers. It outlives [_controlsVisible]
+  /// by the fade: hiding used to flip `IgnorePointer` on the spot, so the ±N
+  /// buttons kept being painted (200 ms) while a tap on them fell through to
+  /// the gesture layer beneath - the chrome came back and the seek never
+  /// happened, which reads as "点了没反应".
+  bool _chromeHitTest = false;
+
+  /// Matches the [AnimatedOpacity] in [_fade]; the chrome stays tappable until
+  /// the fade it is painting has finished.
+  static const Duration _controlsFade = Duration(milliseconds: 200);
+  Timer? _fadeTimer;
+
+  /// S83: the single place that turns the chrome on or off, so the pointer mask
+  /// always follows what the fade is actually painting.
+  void _setControlsVisible(bool visible) {
+    _controlsVisible = visible;
+    _fadeTimer?.cancel();
+    _fadeTimer = null;
+    if (visible) {
+      _chromeHitTest = true;
+      return;
+    }
+    if (!_chromeHitTest) return;
+    _fadeTimer = Timer(_controlsFade, () {
+      _fadeTimer = null;
+      if (!mounted || _controlsVisible) return;
+      setState(() => _chromeHitTest = false);
+    });
+  }
+
   /// S79: true until the first live frame. Opening never pops the chrome open;
   /// only a tap does, and that stays true once the picture is live. Mid-session
   /// stalls keep the chrome's own behaviour.
@@ -218,7 +248,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       // the picture is live (S79).
       _opening = true;
       _openingChromeCleared = false;
-      _controlsVisible = false;
+      _setControlsVisible(false);
       _scheduleHide();
       // S78: the new route carries its own pin; adopt it if it differs (a
       // same-mode replacement keeps the current lock untouched).
@@ -299,6 +329,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     // next player visit, which starts from the default) follow it again.
     unawaited(_orientationService.restore());
     _hideTimer?.cancel();
+    _fadeTimer?.cancel();
     _stripScroll.dispose();
     _controller?.dispose();
     super.dispose();
@@ -307,7 +338,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(_controlsHideDelay, () {
-      if (mounted) setState(() => _controlsVisible = false);
+      if (mounted) setState(() => _setControlsVisible(false));
     });
   }
 
@@ -317,20 +348,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// chrome back (and hides it again).
   void _toggleOpeningChrome() {
     _hideTimer?.cancel();
-    setState(() => _controlsVisible = !_controlsVisible);
+    setState(() => _setControlsVisible(!_controlsVisible));
   }
 
   // A modal sheet covers the controls while it is open; bring them back when
   // it closes so the quick menus are immediately usable again.
   void _restoreControlsAfterSheet() {
     if (!mounted) return;
-    setState(() => _controlsVisible = true);
+    setState(() => _setControlsVisible(true));
     _scheduleHide();
   }
 
   void _toggleControls() {
     _hideTimer?.cancel();
-    setState(() => _controlsVisible = !_controlsVisible);
+    setState(() => _setControlsVisible(!_controlsVisible));
     if (_controlsVisible) _scheduleHide();
   }
 
@@ -344,18 +375,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _orientation = next;
       // The landscape overlay hides itself after a while; entering that mode
       // brings it back so the switch visibly lands on the full-screen player.
-      if (next == PlaybackOrientation.landscape) _controlsVisible = true;
+      if (next == PlaybackOrientation.landscape) _setControlsVisible(true);
     });
     unawaited(_orientationService.lock(next));
     _scheduleHide();
   }
 
-  /// Hidden controls must not swallow taps or cover the subtitles.
+  /// Hidden controls must not swallow taps or cover the subtitles. They keep
+  /// taking pointers while their own fade-out still paints them (S83) and drop
+  /// the mask the moment that fade has finished.
   Widget _fade(Widget child) => IgnorePointer(
-    ignoring: !_controlsVisible,
+    ignoring: !_chromeHitTest,
     child: AnimatedOpacity(
       opacity: _controlsVisible ? 1 : 0,
-      duration: const Duration(milliseconds: 200),
+      duration: _controlsFade,
       child: child,
     ),
   );
@@ -669,7 +702,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         icon: Icons.lock_outline,
         onPressed: () {
           controller.toggleLock();
-          setState(() => _controlsVisible = true);
+          setState(() => _setControlsVisible(true));
           _scheduleHide();
         },
       ),
@@ -1252,7 +1285,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       onPressed: () {
         controller.toggleLock();
         // Bring the controls back immediately rather than waiting for a tap.
-        setState(() => _controlsVisible = true);
+        setState(() => _setControlsVisible(true));
         _scheduleHide();
       },
       icon: const Icon(Icons.lock_open),
@@ -1858,7 +1891,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     } else if (_opening && !_openingChromeCleared) {
       _openingChromeCleared = true;
       _hideTimer?.cancel();
-      _controlsVisible = false;
+      _setControlsVisible(false);
     }
     if (mounted) setState(() {});
   }

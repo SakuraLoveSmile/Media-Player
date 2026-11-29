@@ -468,6 +468,9 @@ class PlayerController extends ChangeNotifier {
       await _engine.seekTo(target);
       if (!current()) return;
       _lastTrustedPosition = target;
+      // S83: the room's state is authoritative for the watch path, so no
+      // personal seek guard may outlive it.
+      _clearSeekOrigin();
       _updateSkipFlags(target);
     }
     if (_state.rate != rate) await _engine.setRate(rate);
@@ -600,6 +603,25 @@ class PlayerController extends ChangeNotifier {
   bool _completionNotified = false;
   Widget? _surface;
   Duration _lastTrustedPosition = Duration.zero;
+
+  /// S83: the position a seek left behind, while the engine may still be
+  /// reporting it. mpv answers `seek` before its `time-pos` observer moves, so
+  /// the snapshots right after a seek still carry the position the user jumped
+  /// away from. Adopting them put the bar, the clock and the reported resume
+  /// point back where they were, which is what made repeated ±N taps look like
+  /// they did nothing.
+  Duration? _seekOrigin;
+  Timer? _seekOriginGrace;
+
+  /// How close to [_seekOrigin] a snapshot must sit to count as "the engine has
+  /// not moved yet". mpv's clock advances a little between the seek and the
+  /// snapshot, and a seek step is never shorter than 5 s, so this cannot
+  /// swallow the arrival itself.
+  static const Duration _seekOriginTolerance = Duration(seconds: 1);
+
+  /// The guard expires by itself: a seek the engine refuses or clamps must not
+  /// freeze the clock on a position playback never reached.
+  static const Duration _seekOriginGraceWindow = Duration(milliseconds: 1500);
   Future<void>? _stopFuture;
   bool _stopped = false;
   bool _disposed = false;
@@ -628,6 +650,8 @@ class PlayerController extends ChangeNotifier {
     if (_disposed || _stopped || _state.loading) return;
 
     _cancelFailureWatch();
+    // S83: a new item never inherits the previous session's pending seek.
+    _clearSeekOrigin();
     _failurePosition = null;
     _userPaused = false;
     _completionNotified = false;
@@ -881,12 +905,47 @@ class PlayerController extends ChangeNotifier {
 
     await _engine.seekTo(position);
     if (_disposed || _stopped) return;
+    _armSeekOrigin(_state.position, target: position);
     _lastTrustedPosition = position;
     _set(_state.copyWith(position: position));
     _updateSkipFlags(position);
 
     // Contract §10.9 c: a finished seek reports immediately.
     await _reporter.progress(plan, _reportPosition, paused: !_state.playing);
+  }
+
+  /// S83: remembers where the seek started, so the engine's delayed snapshots
+  /// from that position can be told apart from a real jump.
+  ///
+  /// A second seek inside the same window keeps the oldest origin: two quick
+  /// ±N taps must still ignore a snapshot from before the first one, and that
+  /// position is further from [target] than the intermediate stop.
+  void _armSeekOrigin(Duration from, {required Duration target}) {
+    final Duration? known = _seekOrigin;
+    if (known == null || (from - target).abs() > (known - target).abs()) {
+      _seekOrigin = from;
+    }
+    _seekOriginGrace?.cancel();
+    _seekOriginGrace = Timer(_seekOriginGraceWindow, _clearSeekOrigin);
+  }
+
+  void _clearSeekOrigin() {
+    _seekOriginGrace?.cancel();
+    _seekOriginGrace = null;
+    _seekOrigin = null;
+  }
+
+  /// S83: the position a snapshot may move the UI to. While the seek's own
+  /// origin is still being reported, the target stays authoritative; anything
+  /// the engine reports away from that origin is real and wins.
+  Duration _settledSnapshotPosition(Duration reported) {
+    final Duration? origin = _seekOrigin;
+    if (origin == null) return reported;
+    if ((reported - origin).abs() > _seekOriginTolerance) {
+      _clearSeekOrigin();
+      return reported;
+    }
+    return _state.position;
   }
 
   /// S12: jump past the intro chapter to the start of the content. No-op when
@@ -1592,13 +1651,17 @@ class PlayerController extends ChangeNotifier {
 
   void _onSnapshot(PlaybackSnapshot snapshot) {
     if (_disposed || _stopped) return;
+    // S83: a snapshot still sitting on the position the seek started from is
+    // the engine's stale `time-pos`, not news; the bar and the reported resume
+    // point must not follow it back.
+    final Duration position = _settledSnapshotPosition(snapshot.position);
     // Captured on every snapshot, never throttled: stop() reports this value
     // and Android tears the surface down before the page can read it again.
-    if (snapshot.position > Duration.zero) {
-      _lastTrustedPosition = snapshot.position;
+    if (position > Duration.zero) {
+      _lastTrustedPosition = position;
     }
     final previous = _state;
-    final progressed = snapshot.position > previous.position;
+    final progressed = position > previous.position;
 
     // A moved position proves the player survived whatever it logged, so a
     // banner left over from an earlier stall must not outlive the recovery.
@@ -1606,7 +1669,7 @@ class PlayerController extends ChangeNotifier {
 
     _set(
       _state.copyWith(
-        position: snapshot.position,
+        position: position,
         // The engine reports a zero duration until the demuxer read it; keep
         // the runtime from the detail response until then.
         duration: snapshot.duration > Duration.zero
@@ -1618,7 +1681,7 @@ class PlayerController extends ChangeNotifier {
         videoHeight: snapshot.videoHeight,
       ),
     );
-    _updateSkipFlags(snapshot.position);
+    _updateSkipFlags(position);
 
     // S23: apply a persisted gpu-next once a frame has rendered (wid valid);
     // doing it at load before the surface attaches aborts on the WinID assert.
@@ -1801,6 +1864,7 @@ class PlayerController extends ChangeNotifier {
     // Fallback for teardown without the page's awaited exit path.
     unawaited(stop());
     _cancelFailureWatch();
+    _clearSeekOrigin();
     _cancelSleepTick();
     unawaited(_ticks?.cancel());
     _ticks = null;

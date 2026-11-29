@@ -2672,6 +2672,189 @@ void main() {
     expect(engine.seeks.last, const Duration(seconds: 60));
   });
 
+  /// S83: the landscape ±N transport looked dead on a device. mpv answers
+  /// `seek` before its `time-pos` observer moves, so the snapshots right after
+  /// a seek still carry the pre-seek position; the cases below pin down which
+  /// layer actually loses the tap / the jump.
+  group('landscape ±N transport (S83)', () {
+    /// The seek bar's painted position, in milliseconds.
+    double progressValue(WidgetTester tester) =>
+        tester.widget<Slider>(find.byKey(const Key('player-progress'))).value;
+
+    /// A live picture one minute in, so the ±10 s targets are also readable in
+    /// the chrome (`mm:ss / hh:mm:ss`).
+    Future<void> playFromOneMinute(WidgetTester tester) async {
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 1),
+          duration: runtime,
+          playing: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    /// Pumps until the chrome's own hide timer has fired: the transport's
+    /// opacity target drops to 0 when the 3 s auto-hide lands.
+    Future<void> pumpUntilChromeFades(WidgetTester tester) async {
+      final Finder fade = find
+          .ancestor(
+            of: find.byKey(const Key('player-seek-forward-10')),
+            matching: find.byType(AnimatedOpacity),
+          )
+          .first;
+      for (int i = 0; i < 60; i++) {
+        if (tester.widget<AnimatedOpacity>(fade).opacity == 0) return;
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      fail('the landscape chrome never auto-hid');
+    }
+
+    testWidgets('a tap seeks, moves the visible clock and reports once', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+
+      // S79: the chrome starts hidden, and a tap on the picture is what raises
+      // it - the exact sequence the user describes before touching ±N.
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('player-gesture-area')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('player-seek-forward-10')), findsOneWidget);
+
+      final int reports = reporter.progressReports.length;
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+
+      // (a) personal playback (watchRoomId == null) asks the engine for the
+      // 10 s the settings hold.
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 10));
+      // (b) both landscape readouts reached the target.
+      expect(progressValue(tester), 70000);
+      expect(find.text('01:10 / 01:30:00'), findsOneWidget);
+      // (c) §10.9 c: exactly one report for the seek, at the target.
+      expect(reporter.progressReports.length, reports + 1);
+      expect(
+        reporter.progressReports.last.position,
+        const Duration(minutes: 1, seconds: 10),
+      );
+
+      // The back button works off where the forward tap landed.
+      await tester.tap(find.byKey(const Key('player-seek-back-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1));
+      expect(progressValue(tester), 60000);
+      expect(find.text('01:00 / 01:30:00'), findsOneWidget);
+    });
+
+    testWidgets('a delayed pre-seek snapshot cannot pull the seek back', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 10));
+
+      // The engine has not moved its clock yet: this snapshot is the position
+      // the user jumped away from.
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 1, milliseconds: 200),
+          duration: runtime,
+          playing: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Visible position, clock and the teardown-safe resume point all stay on
+      // the target instead of snapping back.
+      expect(progressValue(tester), 70000);
+      expect(find.text('01:10 / 01:30:00'), findsOneWidget);
+      expect(
+        reporter.positionGetter!(),
+        const Duration(minutes: 1, seconds: 10),
+      );
+
+      // A second tap builds on the target, not on the stale value.
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 20));
+
+      // A snapshot that agrees with the seek hands the clock back to the
+      // engine, so the guard can never freeze playback.
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 1, seconds: 22),
+          duration: runtime,
+          playing: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(progressValue(tester), 82000);
+    });
+
+    testWidgets('a hold boost keeps the ±N tap and leaves no 2.0x behind', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+      await pickRate(tester, '1.25x');
+      final Rect area = gestureRect(tester);
+      final int rates = engine.rates.length;
+
+      // The chrome stays up so ±N is really tappable; this point is clear of
+      // the bars, the rails and the centred transport row.
+      final TestGesture hold = await pressAndHold(
+        tester,
+        Offset(area.left + area.width * 0.3, area.top + area.height * 0.3),
+      );
+      expect(find.text('2.0x 加速中'), findsOneWidget);
+
+      final int reports = reporter.progressReports.length;
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 10));
+      expect(progressValue(tester), 70000);
+      expect(reporter.progressReports.length, reports + 1);
+      expect(
+        reporter.progressReports.last.position,
+        const Duration(minutes: 1, seconds: 10),
+      );
+
+      await hold.up();
+      await tester.pumpAndSettle();
+      // Boost first, then the latched base: no 2.0x is left behind.
+      expect(engine.rates.sublist(rates), <double>[2.0, 1.25]);
+      expect(engine.rates.last, 1.25);
+      expect(find.textContaining(holdCapsule), findsNothing);
+    });
+
+    testWidgets('a tap still seeks while the chrome is fading out', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+
+      // The chrome auto-hides 3 s after it appeared and then fades for 200 ms.
+      // During that fade the ±N buttons are still painted, so a tap on one must
+      // seek; letting it fall through to the gesture layer only toggles the
+      // chrome back, which is the reported "clicked it, nothing happened".
+      await pumpUntilChromeFades(tester);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const Key('player-seek-forward-10'))),
+      );
+      await tester.pumpAndSettle();
+
+      expect(engine.seeks, <Duration>[const Duration(minutes: 1, seconds: 10)]);
+      expect(progressValue(tester), 70000);
+    });
+  });
+
   testWidgets('capture lives in More and is absent from the video overlay', (
     tester,
   ) async {
