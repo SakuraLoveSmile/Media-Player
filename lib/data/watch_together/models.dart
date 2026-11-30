@@ -46,6 +46,7 @@ class WatchPlayback {
   final int positionMs;
   final int serverTime;
   final List<String> waitingMemberIds;
+
   /// Null for services predating explicit progress synchronization.
   final bool? autoSync;
   final int syncSequence;
@@ -113,10 +114,14 @@ class WatchRoom {
   final List<WatchMember> members;
 }
 
+enum WatchChatDisplay { flow, fly, badge }
+
 class WatchChatMessage {
-  WatchChatMessage.fromJson(Map<String,dynamic> json)
-      : id = json['id'] as int, memberId = json['memberId'] as String,
-        name = json['name'] as String, text = json['text'] as String;
+  WatchChatMessage.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as int,
+      memberId = json['memberId'] as String,
+      name = json['name'] as String,
+      text = json['text'] as String;
   final int id;
   final String memberId, name, text;
 }

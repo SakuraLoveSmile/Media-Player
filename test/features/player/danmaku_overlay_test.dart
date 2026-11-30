@@ -28,6 +28,7 @@ void main() {
     Duration position = Duration.zero,
     bool playing = false,
     DanmakuSettings settings = const DanmakuSettings(enabled: true),
+    double topInset = 0,
   }) {
     return tester.pumpWidget(
       MaterialApp(
@@ -40,6 +41,7 @@ void main() {
               position: position,
               playing: playing,
               settings: settings,
+              topInset: topInset,
             ),
           ),
         ),
@@ -148,6 +150,62 @@ void main() {
       settings: const DanmakuSettings(enabled: true, fullArea: true),
     );
     expect(overlayTexts(), findsNWidgets(12));
+  });
+
+  testWidgets('a top inset moves the lanes below the room lanes', (
+    tester,
+  ) async {
+    final List<DanmakuComment> comments = <DanmakuComment>[
+      for (int i = 0; i < 12; i++) comment(i, text: '滚动$i'),
+    ];
+    await pumpOverlay(tester, comments: comments, topInset: 60);
+
+    // (200 - 60) / 28.8 → 4 lanes.
+    expect(overlayTexts(), findsNWidgets(4));
+    Rect box = tester.getRect(find.byKey(const Key('danmaku-overlay')));
+    expect(tester.getTopLeft(find.text('滚动0')).dy - box.top, closeTo(60, 1));
+
+    await pumpOverlay(
+      tester,
+      comments: <DanmakuComment>[comment(12, mode: 5, text: '顶部')],
+      topInset: 60,
+    );
+    box = tester.getRect(find.byKey(const Key('danmaku-overlay')));
+    expect(tester.getTopLeft(find.text('顶部')).dy - box.top, closeTo(60, 1));
+  });
+
+  testWidgets('a top inset also shrinks the full area', (tester) async {
+    final List<DanmakuComment> comments = <DanmakuComment>[
+      for (int i = 0; i < 12; i++) comment(i),
+    ];
+    const DanmakuSettings settings = DanmakuSettings(
+      enabled: true,
+      fullArea: true,
+    );
+
+    await pumpOverlay(tester, comments: comments, settings: settings);
+    expect(overlayTexts(), findsNWidgets(12));
+
+    await pumpOverlay(
+      tester,
+      comments: comments,
+      settings: settings,
+      topInset: 60,
+    );
+    // (400 - 60) / 28.8 → 11 lanes; the live update drops the newest run.
+    expect(overlayTexts(), findsNWidgets(11));
+  });
+
+  testWidgets('bottom pinned comments ignore the top inset', (tester) async {
+    await pumpOverlay(
+      tester,
+      comments: <DanmakuComment>[comment(1, mode: 4, text: '底部')],
+      topInset: 60,
+    );
+
+    final Rect box = tester.getRect(find.byKey(const Key('danmaku-overlay')));
+    final Rect bottom = tester.getRect(find.text('底部'));
+    expect(box.bottom - bottom.bottom, closeTo(32, 1));
   });
 
   testWidgets('opacity is applied to the whole layer', (tester) async {

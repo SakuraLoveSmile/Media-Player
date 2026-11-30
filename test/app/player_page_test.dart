@@ -40,9 +40,13 @@ import 'package:media_player/data/playback/playback_settings.dart';
 import 'package:media_player/data/playback/subtitle_repository.dart';
 import 'package:media_player/data/storage/key_value_store.dart';
 import 'package:media_player/data/watch_together/watch_together_client.dart';
+import 'package:media_player/data/watch_together/watch_voice.dart';
 import 'package:media_player/features/player/player_page.dart';
+import 'package:media_player/features/player/danmaku_overlay.dart';
 import 'package:media_player/ui/app_controls.dart';
+import 'package:media_player/ui/player_tool_pill.dart';
 import 'package:media_player/ui/theme/app_theme.dart';
+import 'package:media_player/ui/watch_room_chat.dart';
 
 import '../support/fake_danmaku_service.dart';
 import '../support/fake_dlna_cast_service.dart';
@@ -118,11 +122,48 @@ class RoomOnlyWatch extends WatchTogetherClient {
   RoomOnlyWatch(this.watchRoom)
     : super(session: StaticApiSession(), store: InMemoryKeyValueStore());
 
-  final WatchRoom watchRoom;
+  WatchRoom watchRoom;
   final List<String> commands = <String>[];
+  final incoming = StreamController<WatchChatMessage>.broadcast(sync: true);
+
+  @override
+  Stream<WatchChatMessage> get liveChat => incoming.stream;
+
+  void deliver(String memberId, String name, String text) {
+    final entry = WatchChatMessage.fromJson({
+      'id': chat.value.length + 1,
+      'memberId': memberId,
+      'name': name,
+      'text': text,
+    });
+    chat.value = [...chat.value, entry];
+    incoming.add(entry);
+  }
+
+  @override
+  void dispose() {
+    unawaited(incoming.close());
+    super.dispose();
+  }
 
   @override
   WatchRoom? get room => watchRoom;
+
+  void setChatEnabled(bool enabled) {
+    final room = watchRoom;
+    watchRoom = WatchRoom(
+      roomId: room.roomId,
+      code: room.code,
+      capacity: room.capacity,
+      ownerMemberId: room.ownerMemberId,
+      chatEnabled: enabled,
+      voiceEnabled: room.voiceEnabled,
+      media: room.media,
+      playback: room.playback,
+      members: room.members,
+    );
+    notifyListeners();
+  }
 
   bool _online = true;
   @override
@@ -220,6 +261,54 @@ class StaticAuth implements AuthService {
 }
 
 const Duration runtime = Duration(minutes: 90);
+
+const WatchRoom waitingRoom = WatchRoom(
+  roomId: 'room',
+  code: 'ABC123',
+  capacity: 4,
+  chatEnabled: true,
+  ownerMemberId: 'self',
+  media: WatchMedia(
+    itemId: 'item-1',
+    mediaSourceId: null,
+    title: '影片',
+    type: 'Movie',
+    runTimeMs: 5400000,
+  ),
+  playback: WatchPlayback(
+    revision: 1,
+    state: 'waiting',
+    positionMs: 0,
+    serverTime: 0,
+    waitingMemberIds: ['other'],
+  ),
+  members: [],
+);
+
+void portraitSurface(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+MediaItem episodeItem() => MediaItem(
+  id: 'e1',
+  name: '第 1 集 开场',
+  type: 'Episode',
+  seriesName: '剧集标题',
+  parentIndexNumber: 1,
+  seriesId: 'show',
+  seasonId: 's1',
+  indexNumber: 1,
+  runTimeTicks: runtime.inMicroseconds * 10,
+  overview: '一段简介内容',
+  premiereDate: '2004-06-04T00:00:00.000Z',
+  communityRating: 7.0,
+  people: const <Person>[
+    Person(id: 'p1', name: '演员甲', type: 'Actor', role: '角色甲'),
+  ],
+);
 
 MediaItem playerItem({
   Duration position = Duration.zero,
@@ -436,30 +525,7 @@ void main() {
   testWidgets('the waiting bar stays inside the video in both layouts', (
     tester,
   ) async {
-    final watch = RoomOnlyWatch(
-      const WatchRoom(
-        roomId: 'room',
-        code: 'ABC123',
-        capacity: 4,
-        chatEnabled: true,
-        ownerMemberId: 'self',
-        media: WatchMedia(
-          itemId: 'item-1',
-          mediaSourceId: null,
-          title: '影片',
-          type: 'Movie',
-          runTimeMs: 5400000,
-        ),
-        playback: WatchPlayback(
-          revision: 1,
-          state: 'waiting',
-          positionMs: 0,
-          serverTime: 0,
-          waitingMemberIds: ['other'],
-        ),
-        members: [],
-      ),
-    );
+    final watch = RoomOnlyWatch(waitingRoom);
     addTearDown(watch.dispose);
     await pumpPlayer(
       tester,
@@ -471,13 +537,26 @@ void main() {
     expect(find.text('已就绪，正在等对方…'), findsOneWidget);
     expect(find.byKey(const Key('app-loader')), findsNothing);
     expect(tester.getCenter(bar).dx, closeTo(400, 1));
-    expect(find.text('发弹幕'), findsOneWidget);
-    expect(find.text('房间聊天'), findsOneWidget);
+    expect(find.text('发弹幕'), findsNothing);
+    expect(find.byKey(const Key('watch-compose')), findsOneWidget);
+    expect(find.byKey(const Key('watch-chat-toggle')), findsOneWidget);
+    expect(find.byKey(const Key('player-danmaku-toggle')), findsOneWidget);
+    expect(find.byTooltip('房间聊天'), findsOneWidget);
     expect(find.byKey(const Key('player-rate-menu')), findsNothing);
     await switchToPortrait(tester);
-    expect(find.text('发弹幕'), findsOneWidget);
-    expect(find.text('房间聊天'), findsOneWidget);
+    expect(find.byKey(const Key('watch-compose')), findsNothing);
+    expect(find.byKey(const Key('watch-chat-toggle')), findsNothing);
+    expect(find.byKey(const Key('player-danmaku-toggle')), findsOneWidget);
+    expect(find.byKey(const Key('watch-tab-chat')), findsOneWidget);
+    expect(find.byKey(const Key('watch-pane-compose')), findsOneWidget);
     expect(find.byKey(const Key('player-portrait')), findsOneWidget);
+    expect(find.byKey(const Key('watch-sync-status')), findsOneWidget);
+    expect(
+      tester.getRect(bar).bottom,
+      lessThanOrEqualTo(
+        tester.getRect(find.byKey(const Key('player-play-toggle'))).top,
+      ),
+    );
     expect(find.text('已就绪，正在等对方…'), findsOneWidget);
     final video = tester.getRect(find.byType(AspectRatio).first);
     expect(video.contains(tester.getCenter(bar)), isTrue);
@@ -679,21 +758,38 @@ void main() {
   ) async {
     await pumpPlayer(tester);
 
+    final Finder fadingControls = find.byWidgetPredicate(
+      (widget) =>
+          widget is AnimatedOpacity &&
+          widget.key != const Key('player-mini-progress'),
+    );
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
-    for (final w in tester.widgetList<AnimatedOpacity>(
-      find.byType(AnimatedOpacity),
-    )) {
+    for (final w in tester.widgetList<AnimatedOpacity>(fadingControls)) {
       expect(w.opacity, 0);
     }
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find.byKey(const Key('player-mini-progress')),
+          )
+          .opacity,
+      1,
+    );
 
     await tester.tap(find.byKey(const Key('player-gesture-area')));
     await tester.pumpAndSettle();
-    for (final w in tester.widgetList<AnimatedOpacity>(
-      find.byType(AnimatedOpacity),
-    )) {
+    for (final w in tester.widgetList<AnimatedOpacity>(fadingControls)) {
       expect(w.opacity, 1);
     }
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find.byKey(const Key('player-mini-progress')),
+          )
+          .opacity,
+      0,
+    );
   });
 
   testWidgets('player overlays stay dark under a light app theme', (
@@ -713,31 +809,6 @@ void main() {
   });
 
   group('portrait player (S78)', () {
-    void portraitSurface(WidgetTester tester, Size size) {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-    }
-
-    MediaItem episodeItem() => MediaItem(
-      id: 'e1',
-      name: '第 1 集 开场',
-      type: 'Episode',
-      seriesName: '剧集标题',
-      parentIndexNumber: 1,
-      seriesId: 'show',
-      seasonId: 's1',
-      indexNumber: 1,
-      runTimeTicks: runtime.inMicroseconds * 10,
-      overview: '一段简介内容',
-      premiereDate: '2004-06-04T00:00:00.000Z',
-      communityRating: 7.0,
-      people: const <Person>[
-        Person(id: 'p1', name: '演员甲', type: 'Actor', role: '角色甲'),
-      ],
-    );
-
     MediaItem secondEpisode() => MediaItem(
       id: 'e2',
       name: '第 2 集 重逢',
@@ -805,7 +876,6 @@ void main() {
         'player-back',
         'player-quick-lock',
         'player-options-menu',
-        'player-orientation-toggle',
         'player-seek-back-10',
         'player-play-toggle',
         'player-seek-forward-10',
@@ -821,6 +891,17 @@ void main() {
         );
         expect(rect.right, lessThanOrEqualTo(video.right + 0.01), reason: key);
       }
+      final Finder orientation = find.byKey(
+        const Key('player-orientation-toggle'),
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('player-portrait-dock')),
+          matching: orientation,
+        ),
+        findsOneWidget,
+      );
+      expect(tester.getRect(orientation).right, closeTo(400, 0.01));
       // S78: portrait turns subtitle margins on so ASS dialogue clears the
       // dock title row (the 黑边 setting only governs landscape).
       expect(engine.subtitleMarginModes.last, isTrue);
@@ -837,7 +918,6 @@ void main() {
       const List<String> keys = <String>[
         'player-quick-lock',
         'player-options-menu',
-        'player-orientation-toggle',
       ];
       final List<Rect> rects = <Rect>[
         for (final String key in keys) tester.getRect(find.byKey(Key(key))),
@@ -848,7 +928,8 @@ void main() {
         expect(rects[i].height, closeTo(34, 0.01), reason: keys[i]);
         expect(rects[i].top, closeTo(rects.first.top, 0.01), reason: keys[i]);
       }
-      // The group ends 8 dp inside the video's right edge, not flush with it.
+      // The two header actions are 8 dp apart and end 8 dp inside the video.
+      expect(rects[1].left - rects[0].right, closeTo(8, 0.01));
       expect(rects.last.right, closeTo(400 - 8, 0.01));
       expect(tester.takeException(), isNull);
     });
@@ -984,9 +1065,12 @@ void main() {
       final Finder dock = find.byKey(const Key('player-portrait-dock'));
       final Rect dockRect = tester.getRect(dock);
       expect(dockRect.top, greaterThanOrEqualTo(video.bottom - 0.01));
+      expect(dockRect.height, 48);
       for (final String key in <String>[
         'player-portrait-time',
         'player-progress',
+        'player-portrait-remaining',
+        'player-orientation-toggle',
       ]) {
         expect(
           find.descendant(of: dock, matching: find.byKey(Key(key))),
@@ -1004,7 +1088,16 @@ void main() {
           greaterThanOrEqualTo(dockRect.bottom - 0.01),
         );
       }
-      expect(find.text('00:00 / 01:30:00'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('player-portrait-time'))).data,
+        '00:00',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('player-portrait-remaining')))
+            .data,
+        '-01:30:00',
+      );
       // S78: the wave bar is a CustomPainter, not Material's Slider.
       expect(find.byType(Slider), findsNothing);
       expect(tester.takeException(), isNull);
@@ -1736,12 +1829,22 @@ void main() {
     testWidgets('the toggle switches to 竖屏播放 and back to 横屏播放', (tester) async {
       final orientation = FakeScreenOrientationService();
       await pumpPlayer(tester, orientation: orientation);
+      IconData orientationIcon() =>
+          (tester
+                      .widget<IconButton>(
+                        find.byKey(const Key('player-orientation-toggle')),
+                      )
+                      .icon
+                  as Icon)
+              .icon!;
+      expect(orientationIcon(), Icons.fullscreen_exit);
 
       await tester.tap(find.byKey(const Key('player-orientation-toggle')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('player-portrait')), findsOneWidget);
       expect(find.byTooltip('横屏播放'), findsOneWidget);
+      expect(orientationIcon(), Icons.fullscreen);
       expect(orientation.locks.last, PlaybackOrientation.portrait);
 
       await tester.tap(find.byKey(const Key('player-orientation-toggle')));
@@ -1749,6 +1852,7 @@ void main() {
 
       expect(find.byKey(const Key('player-portrait')), findsNothing);
       expect(find.byTooltip('竖屏播放'), findsOneWidget);
+      expect(orientationIcon(), Icons.fullscreen_exit);
       expect(orientation.locks.last, PlaybackOrientation.landscape);
       expect(tester.takeException(), isNull);
     });
@@ -1803,7 +1907,7 @@ void main() {
     tester,
   ) async {
     await pumpPlayer(tester);
-    expect(find.text('1.0x'), findsOneWidget);
+    expect(find.text('倍速'), findsOneWidget);
     for (final rate in [1.25, 1.0, 2.0]) {
       await pickRate(tester, '${rate}x');
       expect(engine.rates.last, rate);
@@ -2672,6 +2776,151 @@ void main() {
     expect(engine.seeks.last, const Duration(seconds: 60));
   });
 
+  group('landscape ±N transport (S83)', () {
+    double progressValue(WidgetTester tester) =>
+        tester.widget<Slider>(find.byKey(const Key('player-progress'))).value;
+
+    String positionText(WidgetTester tester) => tester
+        .widget<Text>(find.byKey(const Key('player-time-position')))
+        .data!;
+
+    Future<void> playFromOneMinute(WidgetTester tester) async {
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 1),
+          duration: runtime,
+          playing: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pumpUntilChromeFades(WidgetTester tester) async {
+      final Finder fade = find
+          .ancestor(
+            of: find.byKey(const Key('player-seek-forward-10')),
+            matching: find.byType(AnimatedOpacity),
+          )
+          .first;
+      for (int i = 0; i < 60; i++) {
+        if (tester.widget<AnimatedOpacity>(fade).opacity == 0) return;
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      fail('the landscape chrome never auto-hid');
+    }
+
+    testWidgets('a tap seeks, moves the visible clock and reports once', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+
+      final int reports = reporter.progressReports.length;
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 10));
+      expect(progressValue(tester), 70000);
+      expect(positionText(tester), '01:10');
+      expect(reporter.progressReports.length, reports + 1);
+      expect(
+        reporter.progressReports.last.position,
+        const Duration(minutes: 1, seconds: 10),
+      );
+
+      await tester.tap(find.byKey(const Key('player-seek-back-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1));
+      expect(progressValue(tester), 60000);
+      expect(positionText(tester), '01:00');
+    });
+
+    testWidgets('a delayed pre-seek snapshot cannot pull the seek back', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 10));
+
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 1, milliseconds: 200),
+          duration: runtime,
+          playing: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(progressValue(tester), 70000);
+      expect(positionText(tester), '01:10');
+      expect(
+        reporter.positionGetter!(),
+        const Duration(minutes: 1, seconds: 10),
+      );
+
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 20));
+
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 1, seconds: 22),
+          duration: runtime,
+          playing: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(progressValue(tester), 82000);
+    });
+
+    testWidgets('a hold boost keeps the ±N tap and leaves no 2.0x behind', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+      await pickRate(tester, '1.25x');
+      final Rect area = gestureRect(tester);
+      final int rates = engine.rates.length;
+      final TestGesture hold = await pressAndHold(
+        tester,
+        Offset(area.left + area.width * 0.3, area.top + area.height * 0.3),
+      );
+      expect(find.text('2.0x 加速中'), findsOneWidget);
+
+      final int reports = reporter.progressReports.length;
+      await tester.tap(find.byKey(const Key('player-seek-forward-10')));
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last, const Duration(minutes: 1, seconds: 10));
+      expect(progressValue(tester), 70000);
+      expect(reporter.progressReports.length, reports + 1);
+      expect(
+        reporter.progressReports.last.position,
+        const Duration(minutes: 1, seconds: 10),
+      );
+
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(engine.rates.sublist(rates), <double>[2.0, 1.25]);
+      expect(engine.rates.last, 1.25);
+      expect(find.textContaining(holdCapsule), findsNothing);
+    });
+
+    testWidgets('a tap still seeks while the chrome is fading out', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      await playFromOneMinute(tester);
+      await pumpUntilChromeFades(tester);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const Key('player-seek-forward-10'))),
+      );
+      await tester.pumpAndSettle();
+      expect(engine.seeks, <Duration>[const Duration(minutes: 1, seconds: 10)]);
+      expect(progressValue(tester), 70000);
+    });
+  });
+
   testWidgets('capture lives in More and is absent from the video overlay', (
     tester,
   ) async {
@@ -2869,11 +3118,12 @@ void main() {
 
   testWidgets('the volume slider is scaled for the engine', (tester) async {
     await pumpPlayer(tester);
+    await openOptions(tester);
+    final volume = find.byKey(const Key('player-volume'));
+    await tester.ensureVisible(volume);
+    await tester.pumpAndSettle();
 
-    await tester.drag(
-      find.byKey(const Key('player-volume')),
-      const Offset(-2000, 0),
-    );
+    await tester.drag(volume, const Offset(-2000, 0));
     await tester.pumpAndSettle();
 
     expect(engine.volumes.last, 0);
@@ -3357,7 +3607,7 @@ void main() {
   });
 
   group('player options (S16 / S13)', () {
-    testWidgets('the single-row control bar fits the options button', (
+    testWidgets('the single-row control bar fits without a volume slider', (
       tester,
     ) async {
       // Wide window: the single-row layout (>= 880) must not overflow with the
@@ -3370,7 +3620,7 @@ void main() {
       await pumpPlayer(tester);
 
       expect(find.byKey(const Key('player-options-menu')), findsOneWidget);
-      expect(find.byKey(const Key('player-volume')), findsOneWidget);
+      expect(find.byKey(const Key('player-volume')), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -3381,6 +3631,8 @@ void main() {
       await openOptions(tester);
 
       expect(find.byKey(const Key('player-options-sheet')), findsOneWidget);
+      expect(find.text('音量'), findsOneWidget);
+      expect(find.byKey(const Key('player-volume')), findsOneWidget);
       expect(find.text('旋转'), findsOneWidget);
       expect(find.text('画面比例'), findsOneWidget);
       expect(find.text('音量增益'), findsOneWidget);
@@ -3459,7 +3711,13 @@ void main() {
       await openOptions(tester);
 
       final chip = find.byKey(const Key('player-sleep-15'));
+      await tester.dragUntilVisible(
+        chip.hitTestable(),
+        find.byKey(const Key('player-options-sheet')),
+        const Offset(0, -100),
+      );
       await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
       await tester.tap(chip);
       await tester.pump();
       expect(find.text('剩余 15:00'), findsOneWidget);
@@ -3521,10 +3779,12 @@ void main() {
 
       final button = find.byKey(const Key('player-screenshot'));
       await tester.dragUntilVisible(
-        button,
+        button.hitTestable(),
         find.byKey(const Key('player-options-sheet')),
         const Offset(0, -100),
       );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pumpAndSettle();
 
@@ -3556,10 +3816,12 @@ void main() {
       await openOptions(tester);
       final Finder button = find.byKey(const Key('player-screenshot'));
       await tester.dragUntilVisible(
-        button,
+        button.hitTestable(),
         find.byKey(const Key('player-options-sheet')),
         const Offset(0, -100),
       );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pumpAndSettle();
 
@@ -3574,10 +3836,12 @@ void main() {
 
       final button = find.byKey(const Key('player-screenshot'));
       await tester.dragUntilVisible(
-        button,
+        button.hitTestable(),
         find.byKey(const Key('player-options-sheet')),
         const Offset(0, -100),
       );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pumpAndSettle();
 
@@ -3892,10 +4156,12 @@ void main() {
 
       final Finder manual = find.byKey(const Key('danmaku-manual-match'));
       await tester.dragUntilVisible(
-        manual,
+        manual.hitTestable(),
         find.byKey(const Key('player-options-sheet')),
         const Offset(0, -100),
       );
+      await tester.ensureVisible(manual);
+      await tester.pumpAndSettle();
       await tester.tap(manual);
       await tester.pumpAndSettle();
 
@@ -4014,6 +4280,907 @@ void main() {
       // The density drag moved the slider off its 100% default.
       expect(restored.density, lessThan(1.0));
       expect(restored.density, greaterThanOrEqualTo(0.1));
+    });
+
+    testWidgets('the heatmap is inset to the progress track (PC01)', (
+      tester,
+    ) async {
+      final store = await enabledStore();
+      await pumpPlayer(tester, danmaku: matchedService(), store: store);
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(seconds: 4),
+          duration: runtime,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final Rect heatmap = tester.getRect(
+        find.byKey(const Key('danmaku-heatmap')),
+      );
+      final Rect progress = tester.getRect(
+        find.byKey(const Key('player-progress')),
+      );
+      expect(heatmap.left - progress.left, closeTo(24, 0.5));
+      expect(progress.right - heatmap.right, closeTo(24, 0.5));
+    });
+  });
+
+  group('control layout (PC01)', () {
+    testWidgets('tool pills keep their stadium shape and visual contract', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      final bool initiallyActive = tester
+          .widget<PlayerToolPill>(
+            find.byKey(const Key('player-danmaku-toggle')),
+          )
+          .active;
+      final Finder pills = find.byType(PlayerToolPill);
+      expect(pills, findsNWidgets(2));
+      for (final Element element in pills.evaluate()) {
+        final PlayerToolPill pill = element.widget as PlayerToolPill;
+        final Finder pillFinder = find.byWidget(pill);
+        expect(tester.getSize(pillFinder).height, 48);
+        final Text label = tester.widget<Text>(
+          find.descendant(of: pillFinder, matching: find.text(pill.label)),
+        );
+        expect(label.style?.fontSize, 14);
+        expect(label.style?.fontWeight, FontWeight.w600);
+        if (pill.onPressed != null) {
+          final TextButton button = tester.widget<TextButton>(
+            find.descendant(of: pillFinder, matching: find.byType(TextButton)),
+          );
+          expect(
+            button.style?.shape?.resolve(<WidgetState>{}),
+            isA<StadiumBorder>(),
+          );
+          expect(
+            button.style?.backgroundColor?.resolve(<WidgetState>{}),
+            pill.active ? const Color(0x24FFFFFF) : Colors.transparent,
+          );
+        } else {
+          final Container container = tester.widget<Container>(
+            find.descendant(of: pillFinder, matching: find.byType(Container)),
+          );
+          final ShapeDecoration decoration =
+              container.decoration! as ShapeDecoration;
+          expect(decoration.shape, isA<StadiumBorder>());
+          expect(decoration.color, const Color(0x24FFFFFF));
+          expect(container.constraints?.maxHeight, 36);
+        }
+      }
+
+      await tester.tap(find.byKey(const Key('player-danmaku-toggle')));
+      await tester.pumpAndSettle();
+      final PlayerToolPill toggled = tester.widget<PlayerToolPill>(
+        find.byKey(const Key('player-danmaku-toggle')),
+      );
+      expect(toggled.active, !initiallyActive);
+      final TextButton button = tester.widget<TextButton>(
+        find.descendant(
+          of: find.byKey(const Key('player-danmaku-toggle')),
+          matching: find.byType(TextButton),
+        ),
+      );
+      expect(
+        button.style?.backgroundColor?.resolve(<WidgetState>{}),
+        toggled.active ? const Color(0x24FFFFFF) : Colors.transparent,
+      );
+    });
+
+    testWidgets('fixed-width tool pills align their content left', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                PlayerToolPill(
+                  key: const Key('pill-action'),
+                  label: '动作',
+                  icon: Icons.fullscreen,
+                  width: 120,
+                  onPressed: () {},
+                ),
+                PlayerToolPill(
+                  key: const Key('pill-static'),
+                  label: '只读',
+                  icon: Icons.fullscreen,
+                  width: 120,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      for (final String key in <String>['pill-action', 'pill-static']) {
+        final Finder finder = find.byKey(Key(key));
+        final PlayerToolPill pill = tester.widget<PlayerToolPill>(finder);
+        final Rect rect = tester.getRect(finder);
+        final Rect icon = tester.getRect(
+          find.descendant(of: finder, matching: find.byType(Icon)),
+        );
+        final Rect label = tester.getRect(
+          find.descendant(of: finder, matching: find.text(pill.label)),
+        );
+        expect(rect.size, const Size(120, 48));
+        expect(icon.width, 18);
+        expect(icon.left - rect.left, closeTo(12, 0.5));
+        expect(label.left - icon.right, closeTo(6, 0.5));
+        if (pill.onPressed != null) {
+          final TextButton button = tester.widget<TextButton>(
+            find.descendant(of: finder, matching: find.byType(TextButton)),
+          );
+          expect(button.style?.alignment, Alignment.centerLeft);
+          expect(
+            button.style?.padding?.resolve(<WidgetState>{}),
+            const EdgeInsets.symmetric(horizontal: 12),
+          );
+        } else {
+          final Container container = tester.widget<Container>(
+            find.descendant(of: finder, matching: find.byType(Container)),
+          );
+          expect(container.alignment, Alignment.centerLeft);
+          expect(container.padding, const EdgeInsets.symmetric(horizontal: 12));
+        }
+      }
+    });
+
+    testWidgets('transport keeps its orientation sizes and center', (
+      tester,
+    ) async {
+      const keys = <String>[
+        'player-seek-back-10',
+        'player-play-toggle',
+        'player-seek-forward-10',
+      ];
+      const landscapeSpecs = <(double, double)>[(56, 34), (72, 54), (56, 34)];
+      const portraitSpecs = <(double, double)>[(44, 28), (56, 40), (44, 28)];
+
+      await pumpPlayer(tester);
+      for (var i = 0; i < keys.length; i++) {
+        final Finder finder = find.byKey(Key(keys[i]));
+        final AppIconButton button = tester.widget<AppIconButton>(finder);
+        expect(button.size, landscapeSpecs[i].$1);
+        expect(button.iconSize, landscapeSpecs[i].$2);
+        expect(tester.getSize(finder).width, greaterThanOrEqualTo(48));
+        expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+      }
+      final Rect landscapeVideo = tester.getRect(
+        find.byKey(const Key('player-gesture-area')),
+      );
+      expect(
+        tester.getCenter(find.byKey(const Key('player-play-toggle'))).dx,
+        closeTo(landscapeVideo.center.dx, 0.5),
+      );
+
+      portraitSurface(tester, const Size(400, 800));
+      await pumpPlayer(tester);
+      await switchToPortrait(tester);
+      for (var i = 0; i < keys.length; i++) {
+        final Finder finder = find.byKey(Key(keys[i]));
+        final AppIconButton button = tester.widget<AppIconButton>(finder);
+        expect(button.size, portraitSpecs[i].$1);
+        expect(button.iconSize, portraitSpecs[i].$2);
+        expect(tester.getSize(finder).width, greaterThanOrEqualTo(48));
+        expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+      }
+      final Rect portraitVideo = tester.getRect(
+        find.byKey(const Key('player-gesture-area')),
+      );
+      expect(
+        tester.getCenter(find.byKey(const Key('player-play-toggle'))).dx,
+        closeTo(portraitVideo.center.dx, 0.5),
+      );
+    });
+
+    testWidgets('landscape episode controls use 48dp targets without overlap', (
+      tester,
+    ) async {
+      await pumpPlayer(tester, item: episodeItem(), legacyRoute: true);
+      const keys = <String>[
+        'player-prev-episode',
+        'player-next-episode',
+        'player-danmaku-toggle',
+        'player-rate-menu',
+        'player-track-menu',
+        'player-subtitle-menu',
+        'player-orientation-toggle',
+      ];
+      final rects = <Rect>[];
+      for (final key in keys) {
+        final finder = find.byKey(Key(key));
+        expect(finder, findsOneWidget);
+        final Size size = tester.getSize(finder);
+        expect(size.width, greaterThanOrEqualTo(48));
+        expect(size.height, greaterThanOrEqualTo(48));
+        rects.add(tester.getRect(finder));
+      }
+      for (var i = 0; i < rects.length; i++) {
+        for (var j = i + 1; j < rects.length; j++) {
+          expect(rects[i].overlaps(rects[j]), isFalse);
+        }
+      }
+      expect(rects[2].left - rects[1].right, closeTo(8, 0.5));
+      expect(rects[3].left - rects[2].right, closeTo(8, 0.5));
+      expect(rects.last.right, closeTo(784, 0.5));
+      expect(find.byKey(const Key('player-volume')), findsNothing);
+    });
+
+    for (final size in const <Size>[Size(400, 800), Size(360, 780)]) {
+      testWidgets('portrait dock and tools stay usable at $size', (
+        tester,
+      ) async {
+        portraitSurface(tester, size);
+        await pumpPlayer(tester, item: episodeItem(), legacyRoute: true);
+        await switchToPortrait(tester);
+        final Rect dock = tester.getRect(
+          find.byKey(const Key('player-portrait-dock')),
+        );
+        expect(dock.height, 48);
+        expect(
+          tester
+              .getRect(find.byKey(const Key('player-orientation-toggle')))
+              .right,
+          closeTo(size.width, 0.5),
+        );
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('player-subtitle-menu')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('player-orientation-toggle')).hitTestable(),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('player-orientation-toggle')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('player-time-position')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('portrait episode tools fit at 400dp with a rate label', (
+      tester,
+    ) async {
+      portraitSurface(tester, const Size(400, 800));
+      await pumpPlayer(tester, item: episodeItem(), legacyRoute: true);
+      await switchToPortrait(tester);
+      await pickRate(tester, '1.25x');
+      final Finder scroller = find
+          .ancestor(
+            of: find.byKey(const Key('player-danmaku-toggle')),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      final ScrollableState scrollable = tester.state<ScrollableState>(
+        find.descendant(of: scroller, matching: find.byType(Scrollable)).first,
+      );
+      expect(scrollable.position.maxScrollExtent, 0);
+    });
+
+    testWidgets('mini progress follows playback while controls are hidden', (
+      tester,
+    ) async {
+      await pumpPlayer(tester);
+      final Finder mini = find.byKey(const Key('player-mini-progress'));
+      expect(tester.widget<AnimatedOpacity>(mini).opacity, 0);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(tester.widget<AnimatedOpacity>(mini).opacity, 1);
+      engine.emit(
+        const PlaybackSnapshot(
+          position: Duration(minutes: 45),
+          duration: Duration(minutes: 90),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getSize(find.byKey(const Key('player-mini-progress-played')))
+            .width,
+        closeTo(tester.getSize(mini).width / 2, 1),
+      );
+    });
+
+    for (final size in const <Size>[Size(400, 800), Size(360, 780)]) {
+      testWidgets('portrait waiting status stays above transport at $size', (
+        tester,
+      ) async {
+        portraitSurface(tester, size);
+        final watch = RoomOnlyWatch(waitingRoom);
+        addTearDown(watch.dispose);
+        await pumpPlayer(
+          tester,
+          legacyRoute: true,
+          room: 'room',
+          watchTogether: watch,
+        );
+        await switchToPortrait(tester);
+        final Finder status = find.byKey(const Key('watch-sync-status'));
+        expect(status, findsOneWidget);
+        expect(
+          tester.getRect(status).bottom,
+          lessThanOrEqualTo(
+            tester.getRect(find.byKey(const Key('player-play-toggle'))).top,
+          ),
+        );
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        expect(status, findsOneWidget);
+        final Rect video = tester.getRect(find.byType(AspectRatio).first);
+        expect(tester.getRect(status).top, closeTo(video.top + 8, 0.5));
+      });
+    }
+
+    testWidgets('unknown duration has no remaining time or mini progress', (
+      tester,
+    ) async {
+      const item = MediaItem(id: 'item-1', name: '测试影片', type: 'Movie');
+      await pumpPlayer(tester, item: item, legacyRoute: true);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('player-time-remaining')))
+            .data,
+        '--:--',
+      );
+      expect(find.byKey(const Key('player-mini-progress')), findsNothing);
+    });
+  });
+
+  group('room messages (PC01)', () {
+    Future<RoomOnlyWatch> openRoom(
+      WidgetTester tester, {
+      Size size = const Size(800, 600),
+      bool portrait = false,
+    }) async {
+      portraitSurface(tester, size);
+      final watch = RoomOnlyWatch(waitingRoom);
+      addTearDown(watch.dispose);
+      await pumpPlayer(
+        tester,
+        legacyRoute: true,
+        room: 'room',
+        watchTogether: watch,
+      );
+      if (portrait) await switchToPortrait(tester);
+      return watch;
+    }
+
+    testWidgets('disabling chat closes the landscape sidebar and controls', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.chatDisplay.value = WatchChatDisplay.fly;
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('watch-chat-close')), findsOneWidget);
+
+      watch.setChatEnabled(false);
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getSize(find.byKey(const Key('watch-chat-panel'))).width,
+        0,
+      );
+      expect(find.byType(WatchChatPanel), findsNothing);
+      expect(find.byKey(const Key('watch-compose')), findsNothing);
+      expect(find.byKey(const Key('watch-chat-toggle')), findsNothing);
+      expect(find.byType(WatchRoomMessageLayer), findsNothing);
+      expect(
+        tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay)).topInset,
+        0,
+      );
+      expect(find.byKey(const Key('player-danmaku-toggle')), findsOneWidget);
+      watch.deliver('other', '乙', '你好');
+      await tester.pump();
+      expect(find.text('乙：你好'), findsNothing);
+
+      watch.setChatEnabled(true);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.byKey(const Key('watch-chat-panel'))).width,
+        0,
+      );
+      expect(find.byKey(const Key('watch-chat-close')), findsNothing);
+      expect(find.byKey(const Key('watch-chat-toggle')), findsOneWidget);
+    });
+
+    testWidgets('disabling chat restores portrait details without tabs', (
+      tester,
+    ) async {
+      final watch = await openRoom(
+        tester,
+        size: const Size(400, 800),
+        portrait: true,
+      );
+      expect(find.byKey(const Key('watch-tab-chat')), findsOneWidget);
+      expect(find.byKey(const Key('watch-pane-compose')), findsOneWidget);
+
+      watch.setChatEnabled(false);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('watch-tab-chat')), findsNothing);
+      expect(find.byKey(const Key('watch-tab-info')), findsNothing);
+      expect(find.byKey(const Key('watch-pane-compose')), findsNothing);
+      expect(find.byKey(const Key('watch-chat-toggle')), findsNothing);
+      expect(find.byKey(const Key('player-portrait-details')), findsOneWidget);
+      expect(find.byKey(const Key('player-danmaku-toggle')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'the chat panel narrows video and system back closes it first',
+      (tester) async {
+        await openRoom(tester);
+        await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.takeException(), isNull);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byKey(const Key('watch-chat-panel'))).width,
+          closeTo(304, 0.5),
+        );
+        expect(
+          tester.getSize(find.byKey(const Key('player-gesture-area'))).width,
+          closeTo(464, 0.5),
+        );
+        expect(
+          tester.getSize(find.byKey(const Key('player-mini-progress'))).width,
+          closeTo(496, 0.5),
+        );
+        expect(find.byKey(const Key('watch-compose')), findsNothing);
+        await systemBack(tester);
+        expect(
+          tester.getSize(find.byKey(const Key('watch-chat-panel'))).width,
+          0,
+        );
+        expect(find.byKey(const Key('watch-chat-close')), findsNothing);
+        expect(find.byKey(const Key('player-gesture-area')), findsOneWidget);
+      },
+    );
+
+    testWidgets('switching to portrait closes the chat panel', (tester) async {
+      await openRoom(tester);
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      await switchToPortrait(tester);
+      await tester.tap(find.byKey(const Key('player-orientation-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.byKey(const Key('watch-chat-panel'))).width,
+        0,
+      );
+      expect(find.byKey(const Key('watch-chat-close')), findsNothing);
+    });
+
+    testWidgets('fly mode moves source danmaku below the room lanes', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.chatDisplay.value = WatchChatDisplay.fly;
+      await tester.pump();
+      expect(
+        tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay)).topInset,
+        60,
+      );
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay)).topInset,
+        60,
+      );
+      await tester.tap(find.byKey(const Key('watch-chat-close')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay)).topInset,
+        60,
+      );
+      watch.chatDisplay.value = WatchChatDisplay.flow;
+      await tester.pump();
+      expect(
+        tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay)).topInset,
+        0,
+      );
+    });
+
+    testWidgets('flow shows room messages at the lower left', (tester) async {
+      final watch = await openRoom(tester);
+      watch.deliver('other', '乙', '你好');
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('watch-message-flow')),
+          matching: find.text('乙：你好'),
+        ),
+        findsOneWidget,
+      );
+      final Rect flow = tester.getRect(
+        find.byKey(const Key('watch-message-flow')),
+      );
+      final Rect video = tester.getRect(
+        find.byKey(const Key('player-mini-progress')),
+      );
+      expect(flow.left, closeTo(video.left + 12, 0.5));
+    });
+
+    testWidgets(
+      'unread survives display and landscape changes but clears in portrait chat',
+      (tester) async {
+        final watch = await openRoom(tester);
+        watch.chatDisplay.value = WatchChatDisplay.badge;
+        await tester.pump();
+        watch.deliver('other', '乙', '未读 1');
+        await tester.pump();
+        final landscapeBadge = find.descendant(
+          of: find.byKey(const Key('watch-chat-toggle')),
+          matching: find.text('1'),
+        );
+        expect(landscapeBadge, findsOneWidget);
+
+        watch.chatDisplay.value = WatchChatDisplay.flow;
+        await tester.pump();
+        expect(landscapeBadge, findsOneWidget);
+        watch.chatDisplay.value = WatchChatDisplay.badge;
+        await tester.pump();
+        expect(landscapeBadge, findsOneWidget);
+
+        await switchToPortrait(tester);
+        final portraitBadge = find.descendant(
+          of: find.ancestor(
+            of: find.byKey(const Key('watch-tab-chat')),
+            matching: find.byType(Badge),
+          ),
+          matching: find.text('1'),
+        );
+        expect(portraitBadge, findsNothing);
+
+        await tester.tap(find.byKey(const Key('player-orientation-toggle')));
+        await tester.pumpAndSettle();
+        watch.deliver('other', '乙', '未读 2');
+        await tester.pump();
+        expect(landscapeBadge, findsOneWidget);
+
+        await switchToPortrait(tester);
+        await tester.tap(find.byKey(const Key('watch-tab-info')));
+        await tester.pumpAndSettle();
+        watch.chatDisplay.value = WatchChatDisplay.flow;
+        await tester.pump();
+        watch.deliver('other', '乙', '未读 3');
+        await tester.pump();
+        expect(portraitBadge, findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('player-orientation-toggle')));
+        await tester.pumpAndSettle();
+        expect(landscapeBadge, findsOneWidget);
+      },
+    );
+
+    testWidgets('messages keep expiring while the player is locked', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.deliver('other', '乙', '锁屏消息');
+      await tester.pump();
+      expect(find.text('乙：锁屏消息'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('player-quick-lock')));
+      await tester.pumpAndSettle();
+      expect(find.text('乙：锁屏消息'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(find.text('乙：锁屏消息'), findsNothing);
+    });
+
+    testWidgets('messages received in the sidebar are not replayed', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.deliver('other', '乙', '旧消息');
+      await tester.pump();
+      expect(find.text('乙：旧消息'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byType(WatchRoomMessageLayer), findsNothing);
+      watch.deliver('other', '乙', '侧栏期间');
+      await tester.pump();
+      expect(find.text('乙：侧栏期间'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('watch-chat-close')));
+      await tester.pumpAndSettle();
+      expect(find.text('乙：旧消息'), findsNothing);
+      expect(find.text('乙：侧栏期间'), findsNothing);
+
+      watch.deliver('other', '乙', '新消息');
+      await tester.pump();
+      expect(find.text('乙：新消息'), findsOneWidget);
+    });
+
+    testWidgets('badge mode counts unread until the chat toggle opens', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.chatDisplay.value = WatchChatDisplay.badge;
+      await tester.pump();
+      watch.deliver('other', '乙', '你好');
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('watch-chat-toggle')),
+          matching: find.text('1'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('watch-chat-toggle')),
+          matching: find.text('1'),
+        ),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const Key('watch-chat-close')));
+      await tester.pumpAndSettle();
+      watch.deliver('self', '自己', '我也在');
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('watch-chat-toggle')),
+          matching: find.text('1'),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a voice call replaces the landscape chat toggle', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.voice.phase = WatchVoicePhase.incoming;
+      watch.voice.notifyListeners();
+      await tester.pump();
+      expect(find.text('语音来电'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('watch-chat-close')), findsOneWidget);
+    });
+
+    testWidgets('the hidden-chrome incoming prompt opens the sidebar', (
+      tester,
+    ) async {
+      final watch = await openRoom(tester);
+      watch.chatDisplay.value = WatchChatDisplay.badge;
+      await tester.pump();
+      watch.deliver('other', '乙', '未读');
+      await tester.pump();
+      final chatBadge = find.descendant(
+        of: find.byKey(const Key('watch-chat-toggle')),
+        matching: find.text('1'),
+      );
+      expect(chatBadge, findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      watch.voice.phase = WatchVoicePhase.incoming;
+      watch.voice.notifyListeners();
+      await tester.pump();
+      final Finder prompt = find.byType(WatchChatButton);
+      expect(prompt.hitTestable(), findsOneWidget);
+      await tester.tap(prompt);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('watch-chat-close')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('watch-chat-close')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('player-gesture-area')));
+      await tester.pumpAndSettle();
+      expect(chatBadge, findsNothing);
+    });
+
+    testWidgets('the portrait voice pill selects the chat tab', (tester) async {
+      final watch = await openRoom(
+        tester,
+        size: const Size(400, 800),
+        portrait: true,
+      );
+      await tester.tap(find.byKey(const Key('watch-tab-info')));
+      await tester.pumpAndSettle();
+      watch.voice.phase = WatchVoicePhase.incoming;
+      watch.voice.notifyListeners();
+      await tester.pump();
+      expect(find.text('语音来电'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('watch-chat-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('watch-pane-compose')), findsOneWidget);
+      expect(find.byKey(const Key('player-portrait-details')), findsNothing);
+    });
+
+    for (final size in const <Size>[Size(400, 800), Size(360, 780)]) {
+      testWidgets('portrait rooms open on the chat tab at $size', (
+        tester,
+      ) async {
+        await openRoom(tester, size: size, portrait: true);
+        expect(find.byKey(const Key('watch-pane-compose')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('watch-tab-info')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('player-portrait-details')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('watch-pane-compose')), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('portrait room tabs follow the exact visual contract', (
+      tester,
+    ) async {
+      await openRoom(tester, size: const Size(400, 800), portrait: true);
+      final Finder chatTab = find.byKey(const Key('watch-tab-chat'));
+      final Finder infoTab = find.byKey(const Key('watch-tab-info'));
+      final Finder chatTextFinder = find
+          .descendant(of: chatTab, matching: find.byType(Text))
+          .first;
+      final Text chatText = tester.widget<Text>(chatTextFinder);
+      expect(chatText.style?.fontSize, 14);
+      expect(chatText.style?.color, Colors.white);
+      expect(chatText.style?.fontWeight, FontWeight.w600);
+      final Divider divider = tester.widget<Divider>(find.byType(Divider));
+      expect(divider.height, 1);
+      expect(divider.thickness, 1);
+      expect(divider.color, const Color(0x1AFFFFFF));
+      final Finder chatUnderline = find.descendant(
+        of: chatTab,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Container && widget.constraints?.maxHeight == 2,
+        ),
+      );
+      expect(chatUnderline, findsOneWidget);
+      final Container chatUnderlineContainer = tester.widget<Container>(
+        chatUnderline,
+      );
+      expect(chatUnderlineContainer.constraints?.maxHeight, 2);
+      final Finder chatPaintedUnderline = find.descendant(
+        of: chatUnderline,
+        matching: find.byType(ColoredBox),
+      );
+      expect(tester.getSize(chatPaintedUnderline).height, 2);
+      expect(
+        tester.getSize(chatPaintedUnderline).width,
+        tester.getSize(chatTextFinder).width,
+      );
+      expect(
+        chatUnderlineContainer.color,
+        buildAppTheme(Brightness.dark).colorScheme.primary,
+      );
+      expect(
+        find.descendant(
+          of: infoTab,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Container && widget.constraints?.maxHeight == 2,
+          ),
+        ),
+        findsNothing,
+      );
+      await tester.tap(infoTab);
+      await tester.pumpAndSettle();
+      final Text inactiveChatText = tester.widget<Text>(chatTextFinder);
+      expect(
+        inactiveChatText.style?.color,
+        Colors.white.withValues(alpha: 0.55),
+      );
+      expect(inactiveChatText.style?.fontWeight, FontWeight.w400);
+      expect(chatUnderline, findsNothing);
+      final Finder infoUnderline = find.descendant(
+        of: infoTab,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Container && widget.constraints?.maxHeight == 2,
+        ),
+      );
+      expect(infoUnderline, findsOneWidget);
+      final Text infoText = tester.widget<Text>(
+        find.descendant(of: infoTab, matching: find.byType(Text)).first,
+      );
+      expect(infoText.style?.fontSize, 14);
+      expect(infoText.style?.color, Colors.white);
+      expect(infoText.style?.fontWeight, FontWeight.w600);
+      expect(
+        tester.getSize(infoUnderline).width,
+        tester
+            .getSize(
+              find.descendant(of: infoTab, matching: find.byType(Text)).first,
+            )
+            .width,
+      );
+    });
+
+    testWidgets('portrait unread shows on chat while details is open', (
+      tester,
+    ) async {
+      final watch = await openRoom(
+        tester,
+        size: const Size(400, 800),
+        portrait: true,
+      );
+      await tester.tap(find.byKey(const Key('watch-tab-info')));
+      await tester.pumpAndSettle();
+      watch.deliver('other', '乙', '你好');
+      await tester.pump();
+      final Finder chatTab = find.byKey(const Key('watch-tab-chat'));
+      final Finder chatBadge = find.ancestor(
+        of: chatTab,
+        matching: find.byType(Badge),
+      );
+      expect(
+        find.descendant(of: chatBadge, matching: find.text('1')),
+        findsOneWidget,
+      );
+      await tester.tap(chatTab);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: chatBadge, matching: find.text('1')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const Key('watch-tab-info')));
+      await tester.pumpAndSettle();
+      watch.chatDisplay.value = WatchChatDisplay.fly;
+      await tester.pump();
+      watch.deliver('other', '乙', '飘屏可见');
+      await tester.pump();
+      expect(find.text('乙：飘屏可见'), findsOneWidget);
+      expect(
+        find.descendant(of: chatBadge, matching: find.text('1')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('portrait flow stays off video and fly runs inside it', (
+      tester,
+    ) async {
+      final watch = await openRoom(
+        tester,
+        size: const Size(400, 800),
+        portrait: true,
+      );
+      watch.deliver('other', '乙', '你好');
+      await tester.pump();
+      expect(find.byKey(const Key('watch-message-flow')), findsNothing);
+      watch.chatDisplay.value = WatchChatDisplay.fly;
+      await tester.pump();
+      watch.deliver('other', '乙', '飘屏');
+      final Rect video = tester.getRect(find.byType(AspectRatio).first);
+      bool fullyInside = false;
+      for (int frame = 0; frame < 20; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        final Finder message = find.text('乙：飘屏');
+        if (message.evaluate().isEmpty) continue;
+        final Rect rect = tester.getRect(message);
+        if (rect.left >= video.left && rect.right <= video.right) {
+          fullyInside = true;
+          break;
+        }
+      }
+      expect(fullyInside, isTrue);
+    });
+
+    testWidgets('the selected tab survives an orientation round trip', (
+      tester,
+    ) async {
+      await openRoom(tester, size: const Size(400, 800), portrait: true);
+      await tester.tap(find.byKey(const Key('watch-tab-info')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('player-orientation-toggle')));
+      await tester.pumpAndSettle();
+      await switchToPortrait(tester);
+      expect(find.byKey(const Key('player-portrait-details')), findsOneWidget);
     });
   });
 }

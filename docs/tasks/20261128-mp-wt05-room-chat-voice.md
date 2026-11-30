@@ -55,6 +55,8 @@
 
 测试机使用的 `MediaPlayer-0.4.16-wt05.5-arm64.apk` 的 SHA-256 为 `cb39512785391afeb02cc7c3a287e78cb999237882b055318630bb2d772f0bf6`。
 
+2026-11-29 起其中三项决定由 MP-PC01 调整，见 `docs/tasks/20261129-mp-pc01-player-controls-layout.md` D1。
+
 ### 11 月 29 日合入本地 main 并构建 Android
 
 合并提交 `76a4dcf` 包含 WT03 的 Emby 身份插件、WT04 的播放恢复与同步、WT05 的弹幕与语音，以及普通播放和一起看的控件整理。合并后的 6 个服务构建文件均与生产部署时保存的 SHA-256 清单相符。服务与 Flutter 静态分析、分层检查通过，Flutter 全量 1732 项测试通过。
