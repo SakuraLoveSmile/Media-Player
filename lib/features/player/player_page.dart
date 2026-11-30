@@ -153,11 +153,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _controlsVisible = false;
 
   /// S83: whether the chrome may take pointers. It outlives [_controlsVisible]
-  /// by the fade so a seek tap cannot fall through to the gesture layer.
+  /// by the fade: hiding used to flip `IgnorePointer` on the spot, so the ±N
+  /// buttons kept being painted (200 ms) while a tap on them fell through to
+  /// the gesture layer beneath - the chrome came back and the seek never
+  /// happened, which reads as "点了没反应".
   bool _chromeHitTest = false;
+
+  /// Matches the [AnimatedOpacity] in [_fade]; the chrome stays tappable until
+  /// the fade it is painting has finished.
   static const Duration _controlsFade = Duration(milliseconds: 200);
   Timer? _fadeTimer;
 
+  /// S83: the single place that turns the chrome on or off, so the pointer mask
+  /// always follows what the fade is actually painting.
   void _setControlsVisible(bool visible) {
     _controlsVisible = visible;
     _fadeTimer?.cancel();
@@ -464,7 +472,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _scheduleHide();
   }
 
-  /// Hidden controls must not swallow taps or cover the subtitles.
+  /// Hidden controls must not swallow taps or cover the subtitles. They keep
+  /// taking pointers while their own fade-out still paints them (S83) and drop
+  /// the mask the moment that fade has finished.
   Widget _fade(Widget child) => IgnorePointer(
     ignoring: !_chromeHitTest,
     child: AnimatedOpacity(
