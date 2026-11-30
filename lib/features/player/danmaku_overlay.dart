@@ -34,6 +34,7 @@ class DanmakuOverlay extends StatefulWidget {
     this.scrollDuration = const Duration(seconds: 8),
     this.pinnedDuration = const Duration(seconds: 4),
     this.fontSize = 18,
+    this.topInset = 0,
   });
 
   /// Time-sorted comments of the matched episode (repository order).
@@ -54,6 +55,9 @@ class DanmakuOverlay extends StatefulWidget {
   final Duration pinnedDuration;
 
   final double fontSize;
+
+  /// Space at the top reserved for room controls; reduces the comment area.
+  final double topInset;
 
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
@@ -123,7 +127,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       _lastPosition = widget.position;
     }
     if (oldWidget.settings.density != widget.settings.density ||
-        oldWidget.settings.fullArea != widget.settings.fullArea) {
+        oldWidget.settings.fullArea != widget.settings.fullArea ||
+        oldWidget.topInset != widget.topInset) {
       // Density / area apply live: drop the newest runs above the new cap.
       _applyCapacity();
     }
@@ -153,8 +158,11 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
   double get _lineHeight => widget.fontSize * 1.6;
 
-  double get _areaHeight =>
-      widget.settings.fullArea ? _size.height : _size.height * 0.5;
+  double get _areaHeight => math.max(
+    0,
+    (widget.settings.fullArea ? _size.height : _size.height * 0.5) -
+        widget.topInset,
+  );
 
   int get _laneCount => math.max(1, (_areaHeight / _lineHeight).floor());
 
@@ -350,7 +358,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     );
     if (run.comment.mode == 5) {
       return Positioned(
-        top: run.lane * _lineHeight,
+        top: widget.topInset + run.lane * _lineHeight,
         left: 0,
         right: 0,
         child: Center(child: text),
@@ -366,6 +374,10 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     }
     // Right→left: starts fully off the right edge, exits fully off the left.
     final double x = _size.width - (_size.width + run.width) * progress;
-    return Positioned(left: x, top: run.lane * _lineHeight, child: text);
+    return Positioned(
+      left: x,
+      top: widget.topInset + run.lane * _lineHeight,
+      child: text,
+    );
   }
 }

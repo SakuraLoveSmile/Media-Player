@@ -25,11 +25,13 @@ import '../../data/playback/playback_engine.dart';
 import '../../data/playback/playback_settings.dart';
 import '../../data/playback/track_prefs.dart';
 import '../../data/watch_together/watch_together_client.dart';
+import '../../data/watch_together/watch_voice.dart';
 import '../../ui/watch_progress_sync_controls.dart';
 import '../../ui/watch_room_chat.dart';
 import 'watch_playback_coordinator.dart';
 import '../../ui/app_controls.dart';
 import '../../ui/app_loader.dart';
+import '../../ui/player_tool_pill.dart';
 import '../../ui/theme/app_theme.dart';
 import '../../ui/theme/app_tokens.dart';
 import 'danmaku_heatmap.dart';
@@ -38,6 +40,8 @@ import 'player_controller.dart';
 import 'player_gestures.dart';
 import 'player_portrait.dart';
 import 'playback_time.dart';
+
+enum _PortraitTab { chat, info }
 
 /// Playback screen: engine surface plus the §5 control set.
 class PlayerPage extends ConsumerStatefulWidget {
@@ -74,6 +78,9 @@ class PlayerPage extends ConsumerStatefulWidget {
 class _PlayerPageState extends ConsumerState<PlayerPage>
     with WidgetsBindingObserver {
   WatchTogetherClient? _watchClient;
+  WatchRoomMessages? _roomMessages;
+  bool _chatPanelOpen = false;
+  _PortraitTab _portraitTab = _PortraitTab.chat;
   WatchPlaybackCoordinator? _watchCoordinator;
   bool _watchChanging = false;
   bool _watchCompletionRequested = false;
@@ -208,6 +215,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// centers horizontally instead.
   static const double _portraitVideoMaxHeightFraction = 0.6;
 
+  /// MP-PC01 D5: the Material slider's explicit 24 dp overlay inset also
+  /// defines the playable track width, so the heatmap can match it exactly.
+  static const double _progressTrackInset = 24;
+
   /// Slider value while the thumb is held, in milliseconds: seeking only
   /// happens when the drag ends (contract §10.9 c reports one seek, not one
   /// per frame).
@@ -256,6 +267,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           ? PlaybackOrientation.portrait
           : PlaybackOrientation.landscape;
       if (wanted != _orientation) {
+        if (_chatPanelOpen) _closeChatPanel();
+        if (wanted == PlaybackOrientation.portrait &&
+            _portraitTab == _PortraitTab.chat) {
+          _roomMessages?.markRead();
+        }
         _orientation = wanted;
         unawaited(_orientationService.lock(wanted));
       }
@@ -320,7 +336,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _watchClient?.removeListener(_watchRoomChanged);
+    _detachWatchClient();
+    _roomMessages?.dispose();
+    _roomMessages = null;
     _watchCoordinator?.removeListener(_watchNoticeChanged);
     _watchCoordinator?.dispose();
     // Also covers exits that bypass _leave; an earlier stop is idempotent.
@@ -333,6 +351,75 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _stripScroll.dispose();
     _controller?.dispose();
     super.dispose();
+  }
+
+  void _detachWatchClient() {
+    final watch = _watchClient;
+    if (watch == null) return;
+    watch.removeListener(_watchRoomChanged);
+    watch.chatDisplay.removeListener(_watchChatDisplayChanged);
+    _watchClient = null;
+  }
+
+  void _attachWatchClient(WatchTogetherClient watch) {
+    if (_watchClient == watch) return;
+    _detachWatchClient();
+    _watchClient = watch;
+    watch.addListener(_watchRoomChanged);
+    watch.chatDisplay.addListener(_watchChatDisplayChanged);
+    if (_roomMessages?.client != watch) {
+      _roomMessages?.dispose();
+      _roomMessages = WatchRoomMessages(
+        watch,
+        isOnScreen: () => _roomMessagesOnScreen,
+      );
+    }
+  }
+
+  bool get _roomChatAvailable {
+    final client = _watchClient;
+    final roomId = widget.watchRoomId;
+    return client != null &&
+        roomId != null &&
+        client.room?.roomId == roomId &&
+        client.room?.chatEnabled == true;
+  }
+
+  bool get _roomMessagesOnScreen {
+    final display = _watchClient?.chatDisplay.value ?? WatchChatDisplay.flow;
+    if (_orientation == PlaybackOrientation.portrait) {
+      return _portraitTab == _PortraitTab.chat ||
+          display == WatchChatDisplay.fly;
+    }
+    return _chatPanelOpen || display != WatchChatDisplay.badge;
+  }
+
+  void _watchChatDisplayChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _openChatPanel() {
+    if (!_roomChatAvailable) return;
+    _roomMessages?.markRead();
+    setState(() => _chatPanelOpen = true);
+  }
+
+  void _closeChatPanel() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _chatPanelOpen = false);
+  }
+
+  void _toggleChatPanel() {
+    if (_chatPanelOpen) {
+      _closeChatPanel();
+    } else {
+      _openChatPanel();
+    }
+  }
+
+  void _selectPortraitTab(_PortraitTab tab) {
+    if (tab == _PortraitTab.chat) _roomMessages?.markRead();
+    setState(() => _portraitTab = tab);
   }
 
   void _scheduleHide() {
@@ -371,6 +458,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _orientation == PlaybackOrientation.landscape
         ? PlaybackOrientation.portrait
         : PlaybackOrientation.landscape;
+    if (next == PlaybackOrientation.portrait) {
+      if (_chatPanelOpen) _closeChatPanel();
+      if (_portraitTab == _PortraitTab.chat) _roomMessages?.markRead();
+    }
     setState(() {
       _orientation = next;
       // The landscape overlay hides itself after a while; entering that mode
@@ -442,6 +533,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         // ASS dialogue otherwise ignores the band and lands on the title row.
         _syncSubtitleMarginsMode(controller, true);
         final bool chrome = !state.locked;
+        final client = _watchClient;
+        final roomChatAvailable = _roomChatAvailable;
+        final display = client?.chatDisplay.value ?? WatchChatDisplay.flow;
         final Widget? nextUp = chrome
             ? _portraitNextUp(controller, state)
             : null;
@@ -462,14 +556,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     fit: StackFit.expand,
                     children: <Widget>[
                       controller.surface,
-                      if(_watchClient!=null && widget.watchRoomId!=null) WatchLiveDanmaku(client:_watchClient!, roomId:widget.watchRoomId!),
-                      // S17: danmaku sits above the video but below the chrome.
+                      // S17: danmaku sits above the video but below room messages.
                       DanmakuOverlay(
                         comments: state.danmakuComments,
                         position: state.position,
                         playing: state.playing,
                         settings: state.danmakuSettings,
+                        topInset:
+                            roomChatAvailable && display == WatchChatDisplay.fly
+                            ? 60
+                            : 0,
                       ),
+                      if (roomChatAvailable && display == WatchChatDisplay.fly)
+                        WatchRoomMessageLayer(
+                          client: client!,
+                          display: display,
+                          chromeVisible:
+                              _controlsVisible && state.ready && !state.locked,
+                        ),
                       if (state.ready && !state.locked)
                         PlayerGestureLayer(
                           volume: _volume,
@@ -496,7 +600,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       // S79: the configured loader covers 开播, with the live
                       // network speed underneath it; buffering keeps a smaller
                       // copy without the readout.
-                      if (widget.watchRoomId == null && (state.loading || state.buffering))
+                      if (widget.watchRoomId == null &&
+                          (state.loading || state.buffering))
                         Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -537,8 +642,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           bottom: AppSpacing.sm,
                           child: nextUp,
                         ),
-                      if (widget.watchRoomId != null)
-                        _watchStatusBar(chromeVisible: chrome && _controlsVisible),
+                      if (widget.watchRoomId != null &&
+                          !(chrome && _controlsVisible))
+                        _watchStatusBar(chromeVisible: false),
                       if (state.locked)
                         Positioned(
                           top: AppSpacing.xs,
@@ -555,22 +661,117 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             // tappable and independent of the auto-hide timer.
             _portraitSkipBar(controller, state),
             if (chrome) ...[
-              _fade(_portraitDock(controller, state)),
+              _portraitDock(controller, state),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-                child: widget.watchRoomId == null
-                    ? _fade(_playbackTools(controller, state, portrait: true))
-                    : _playbackTools(controller, state, portrait: true),
+                child: _playbackTools(controller, state, portrait: true),
               ),
             ],
             // S78 rev: keep the episode information visible under the player.
             // Yamby hides it inside the title sheet, but that leaves the page
             // looking empty once the chrome fades out; viewers still expect
             // the title, overview and 选集 strip on screen.
-            Expanded(child: _portraitInfoPanel(controller, state)),
+            Expanded(
+              child: roomChatAvailable
+                  ? _portraitRoomRegion(controller, state)
+                  : _portraitInfoPanel(controller, state),
+            ),
           ],
         );
       },
+    );
+  }
+
+  Widget _portraitRoomRegion(PlayerController controller, PlayerState state) {
+    final client = _watchClient;
+    final messages = _roomMessages;
+    final roomId = widget.watchRoomId;
+    if (client == null || messages == null || roomId == null) {
+      return _portraitInfoPanel(controller, state);
+    }
+    final count = client.room?.members
+        .where((member) => member.connected)
+        .length;
+    final chatLabel = count == null || count == 0 ? '聊天' : '聊天 · $count 人';
+    Widget tab({
+      required Key key,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) => InkWell(
+      key: key,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: IntrinsicWidth(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: selected
+                      ? Colors.white
+                      : Colors.white.withValues(alpha: 0.55),
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+              if (selected)
+                Builder(
+                  builder: (context) => Container(
+                    height: 2,
+                    margin: const EdgeInsets.only(top: 3),
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return ColoredBox(
+      color: Colors.black,
+      child: Column(
+        children: <Widget>[
+          ListenableBuilder(
+            listenable: messages,
+            builder: (context, _) => SizedBox(
+              height: 48,
+              child: Row(
+                children: <Widget>[
+                  Badge(
+                    isLabelVisible: messages.unread > 0,
+                    label: Text(
+                      messages.unread > 99 ? '99+' : '${messages.unread}',
+                    ),
+                    child: tab(
+                      key: const Key('watch-tab-chat'),
+                      label: chatLabel,
+                      selected: _portraitTab == _PortraitTab.chat,
+                      onTap: () => _selectPortraitTab(_PortraitTab.chat),
+                    ),
+                  ),
+                  tab(
+                    key: const Key('watch-tab-info'),
+                    label: '详情',
+                    selected: _portraitTab == _PortraitTab.info,
+                    onTap: () => _selectPortraitTab(_PortraitTab.info),
+                  ),
+                  const Spacer(),
+                  WatchChatDisplayMenu(client: client),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, thickness: 1, color: Color(0x1AFFFFFF)),
+          Expanded(
+            child: _portraitTab == _PortraitTab.chat
+                ? WatchChatPane(client: client, roomId: roomId)
+                : _portraitInfoPanel(controller, state),
+          ),
+        ],
+      ),
     );
   }
 
@@ -612,7 +813,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       style: Theme.of(context).textTheme.titleSmall!
           .copyWith(color: Colors.white, fontWeight: FontWeight.w600),
     );
-    final Widget titleWidget = logo == null
+    final WatchSyncPhase? watchPhase = _watchPhase;
+    final Widget titleWidget =
+        widget.watchRoomId != null && _controlsVisible && watchPhase != null
+        ? Align(
+            alignment: Alignment.centerLeft,
+            heightFactor: 1,
+            child: _watchStatusPill(watchPhase),
+          )
+        : logo == null
         ? titleText
         : ConstrainedBox(
             key: const Key('player-portrait-logo'),
@@ -625,15 +834,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             ),
           );
     final List<Widget> buttons = _headerActions(controller, portrait: true);
-    const double gap = AppSpacing.xxs;
     const double button = 34;
-    const double actionsWidth = 3 * button + 2 * gap;
+    const double actionsWidth = 2 * button + AppSpacing.sm;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.sm,
         AppSpacing.xs,
-        // Symmetric with the left edge so the trailing 横屏播放 button is not
-        // flush against the screen edge (S78 visual parity).
+        // Keep the lock/more pair inset from the screen edge.
         AppSpacing.sm,
         0,
       ),
@@ -706,7 +913,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           _scheduleHide();
         },
       ),
-      const SizedBox(width: AppSpacing.xxs),
+      SizedBox(width: portrait ? AppSpacing.sm : AppSpacing.xxs),
       _CircleIcon(
         key: const Key('player-options-menu'),
         tooltip: '更多',
@@ -716,19 +923,26 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         icon: Icons.more_vert,
         onPressed: () => _openOptionsSheet(controller),
       ),
-      const SizedBox(width: AppSpacing.xxs),
-      _CircleIcon(
-        key: const Key('player-orientation-toggle'),
-        tooltip: portrait ? '横屏播放' : '竖屏播放',
-        dense: portrait,
-        size: size,
-        iconSize: 20,
-        icon: portrait
-            ? Icons.stay_current_landscape
-            : Icons.stay_current_portrait,
-        onPressed: _toggleOrientation,
-      ),
     ];
+  }
+
+  /// MP-PC01 D2: one full-screen control shared by the portrait dock and the
+  /// landscape toolbar, with Material's standard Android touch target.
+  Widget _orientationButton({required bool portrait}) {
+    return IconButton(
+      key: const Key('player-orientation-toggle'),
+      tooltip: portrait ? '横屏播放' : '竖屏播放',
+      iconSize: 20,
+      color: Colors.white.withValues(alpha: 0.75),
+      icon: Icon(portrait ? Icons.fullscreen : Icons.fullscreen_exit),
+      onPressed: _toggleOrientation,
+    );
+  }
+
+  static String _remainingTime(Duration total, Duration shown) {
+    if (total <= Duration.zero) return '--:--';
+    final Duration left = total - shown;
+    return '-${formatPlaybackTime(left.isNegative ? Duration.zero : left)}';
   }
 
   Widget _rateMenu(PlayerController controller, PlayerState state) {
@@ -746,13 +960,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         for (final rate in _ratePresets)
           PopupMenuItem(value: rate, child: Text('${rate}x')),
       ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Text(
-          '${state.rate}x',
-          style: const TextStyle(color: Colors.white),
-        ),
-      ),
+      child: PlayerToolPill(label: state.rate == 1.0 ? '倍速' : '${state.rate}x'),
     );
   }
 
@@ -857,8 +1065,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// Dock row 1, half-floating on the video's bottom edge: previous / next
-  /// Keep time and seeking on a dedicated line below the portrait video.
+  /// Permanent portrait progress row: position, wave seek bar, remaining time
+  /// and the full-screen toggle flush with the right edge (MP-PC01 D6).
   Widget _portraitDock(PlayerController controller, PlayerState state) {
     final Duration total = state.duration;
     final Duration shown = _dragMillis == null
@@ -868,59 +1076,67 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     return Container(
       key: const Key('player-portrait-dock'),
       color: Colors.black,
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.md,
-        AppSpacing.xs,
-        AppSpacing.sm,
-        AppSpacing.xs,
-      ),
-      child: Row(
-        children: <Widget>[
-          Text(
-            '${formatPlaybackTime(shown)} / ${formatPlaybackTime(total)}',
-            key: const Key('player-portrait-time'),
-            style: Theme.of(context).textTheme.labelSmall!.copyWith(
-              color: Colors.white.withValues(alpha: 0.9),
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+      padding: const EdgeInsets.fromLTRB(AppSpacing.md, 0, 0, 0),
+      child: SizedBox(
+        height: 48,
+        child: Row(
+          children: <Widget>[
+            Text(
+              formatPlaybackTime(shown),
+              key: const Key('player-portrait-time'),
+              style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                color: Colors.white.withValues(alpha: 0.9),
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: WaveProgressBar(
-              key: const Key('player-progress'),
-              position: shown,
-              duration: total,
-              onChangeStart: () => _hideTimer?.cancel(),
-              onChange: seekable
-                  ? (Duration target) {
-                      setState(
-                        () => _dragMillis = target.inMilliseconds.toDouble(),
-                      );
-                      _scheduleHide();
-                      // S33: Yamby's 拖拽进度条时快速跳转, throttled like the
-                      // landscape slider so one drag reports a handful of seeks.
-                      if (state.playbackSettings.seekOnDrag) {
-                        final DateTime now = DateTime.now();
-                        final DateTime? last = _lastDragSeek;
-                        if (last == null ||
-                            now.difference(last) >=
-                                const Duration(milliseconds: 200)) {
-                          _lastDragSeek = now;
-                          unawaited(controller.seekTo(target));
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: WaveProgressBar(
+                key: const Key('player-progress'),
+                position: shown,
+                duration: total,
+                onChangeStart: () => _hideTimer?.cancel(),
+                onChange: seekable
+                    ? (Duration target) {
+                        setState(
+                          () => _dragMillis = target.inMilliseconds.toDouble(),
+                        );
+                        _scheduleHide();
+                        // S33: Yamby's 拖拽进度条时快速跳转, throttled like the
+                        // landscape slider so one drag reports a handful of seeks.
+                        if (state.playbackSettings.seekOnDrag) {
+                          final DateTime now = DateTime.now();
+                          final DateTime? last = _lastDragSeek;
+                          if (last == null ||
+                              now.difference(last) >=
+                                  const Duration(milliseconds: 200)) {
+                            _lastDragSeek = now;
+                            unawaited(controller.seekTo(target));
+                          }
                         }
                       }
-                    }
-                  : null,
-              onChangeEnd: seekable
-                  ? (Duration target) {
-                      setState(() => _dragMillis = null);
-                      _scheduleHide();
-                      unawaited(controller.seekTo(target));
-                    }
-                  : null,
+                    : null,
+                onChangeEnd: seekable
+                    ? (Duration target) {
+                        setState(() => _dragMillis = null);
+                        _scheduleHide();
+                        unawaited(controller.seekTo(target));
+                      }
+                    : null,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: AppSpacing.sm),
+            Text(
+              _remainingTime(total, shown),
+              key: const Key('player-portrait-remaining'),
+              style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                color: Colors.white.withValues(alpha: 0.9),
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+            _orientationButton(portrait: true),
+          ],
+        ),
       ),
     );
   }
@@ -1145,9 +1361,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (resumedFrom != null)
-          _Banner(
-            key: const Key('player-resume-hint'),
-            message: '已从 ${formatPlaybackTime(resumedFrom)} 继续播放',
+          _fade(
+            _Banner(
+              key: const Key('player-resume-hint'),
+              message: '已从 ${formatPlaybackTime(resumedFrom)} 继续播放',
+            ),
           ),
         if (notice != null)
           Padding(
@@ -1268,8 +1486,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       tooltip: '音轨与字幕',
       color: Colors.white.withValues(alpha: 0.75),
       iconSize: 20,
-      padding: const EdgeInsets.all(AppSpacing.xs),
-      constraints: const BoxConstraints(),
       onPressed: () => _openTrackSheet(controller),
       icon: const Icon(Icons.audiotrack),
     );
@@ -1341,14 +1557,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         const PopupMenuItem<int>(value: -4, child: Text('添加本地字幕…')),
         const PopupMenuItem<int>(value: -2, child: Text('字幕样式…')),
       ],
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xs),
-        child: Icon(
-          state.selectedSubtitle != null || localPath != null
-              ? Icons.subtitles
-              : Icons.subtitles_outlined,
-          color: Colors.white.withValues(alpha: 0.75),
-          size: 20,
+      child: SizedBox.square(
+        dimension: 48,
+        child: Center(
+          child: Icon(
+            state.selectedSubtitle != null || localPath != null
+                ? Icons.subtitles
+                : Icons.subtitles_outlined,
+            color: Colors.white.withValues(alpha: 0.75),
+            size: 20,
+          ),
         ),
       ),
     );
@@ -1437,14 +1655,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         data: buildAppTheme(Brightness.dark),
         child: _OptionsSheet(
           controller: controller,
-          volumeControl:
-              _orientation == PlaybackOrientation.portrait ||
-                  MediaQuery.sizeOf(context).width < 560
-              ? StatefulBuilder(
-                  builder: (_, refresh) =>
-                      _volumeControl(controller, refresh: () => refresh(() {})),
-                )
-              : null,
+          volumeControl: StatefulBuilder(
+            builder: (_, refresh) =>
+                _volumeControl(controller, refresh: () => refresh(() {})),
+          ),
           watch: _watchClient,
           roomId: widget.watchRoomId,
           onDanmakuManualMatch: () {
@@ -1571,11 +1785,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           if (mounted) setState(() => _fatal = '一起看房间已失效，请返回房间页重新加入');
           return;
         }
-        if (_watchClient != watch) {
-          _watchClient?.removeListener(_watchRoomChanged);
-          _watchClient = watch;
-          watch.addListener(_watchRoomChanged);
-        }
+        _attachWatchClient(watch);
       }
       final controller = PlayerController(
         itemId: widget.itemId,
@@ -1705,8 +1915,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// the engine exactly once (contract §10.9 c).
   Future<void> _reload({bool recoveringWatchPlayback = false}) async {
     if (!recoveringWatchPlayback) _retriedWatchPlayback = false;
-    _watchClient?.removeListener(_watchRoomChanged);
-    _watchClient = null;
+    _detachWatchClient();
     _watchCoordinator?.removeListener(_watchNoticeChanged);
     await _watchCoordinator?.close();
     _watchCoordinator?.dispose();
@@ -1737,54 +1946,53 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _watchCoordinator?.setForeground(state == AppLifecycleState.resumed);
   }
 
+  WatchSyncPhase? get _watchPhase => _watchCoordinator == null
+      ? WatchSyncPhase.loading
+      : _watchCoordinator!.phase;
+
   Widget _watchStatusBar({required bool chromeVisible}) {
-    final coordinator = _watchCoordinator;
-    final phase = coordinator == null
-        ? WatchSyncPhase.loading
-        : coordinator.phase;
+    final WatchSyncPhase? phase = _watchPhase;
     if (phase == null) return const SizedBox.shrink();
+    return Positioned(
+      top: chromeVisible ? 52 : AppSpacing.sm,
+      left: AppSpacing.sm,
+      right: AppSpacing.sm,
+      child: Center(child: _watchStatusPill(phase)),
+    );
+  }
+
+  /// The same status capsule is placed in the portrait title slot while chrome
+  /// is visible, or centered at the video's top edge otherwise (MP-PC01 D6).
+  Widget _watchStatusPill(WatchSyncPhase phase) {
     final (icon, label) = switch (phase) {
       WatchSyncPhase.loading => (Icons.downloading_outlined, '正在加载影片…'),
       WatchSyncPhase.waitingForPeers => (Icons.hourglass_top, '已就绪，正在等对方…'),
       WatchSyncPhase.aligning => (Icons.sync, '正在同步播放进度…'),
       WatchSyncPhase.reconnecting => (Icons.wifi_off, '房间连接中断，正在重连…'),
     };
-    return Positioned(
-      top: chromeVisible ? 52 : AppSpacing.sm,
-      left: AppSpacing.sm,
-      right: AppSpacing.sm,
-      child: IgnorePointer(
-        child: Center(
-          child: Semantics(
-            liveRegion: true,
-            child: DecoratedBox(
-              key: const Key('watch-sync-status'),
-              decoration: BoxDecoration(
-                color: const Color(0xCC17191D),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
+    return IgnorePointer(
+      child: Semantics(
+        liveRegion: true,
+        child: DecoratedBox(
+          key: const Key('watch-sync-status'),
+          decoration: BoxDecoration(
+            color: const Color(0xCC17191D),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 16, color: Colors.white),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                  ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 16, color: Colors.white),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        label,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              ],
             ),
           ),
         ),
@@ -1808,11 +2016,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void _watchRoomChanged() {
     final watch = _watchClient;
     final room = watch?.room;
-    if (!mounted ||
-        _leaving ||
-        _redirecting ||
-        room == null ||
-        room.roomId != widget.watchRoomId) {
+    if (!mounted || _leaving || _redirecting) return;
+    if (!_roomChatAvailable && _chatPanelOpen) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+    setState(() {
+      if (!_roomChatAvailable) _chatPanelOpen = false;
+    });
+    if (room == null || room.roomId != widget.watchRoomId) {
       return;
     }
     if (room.media.itemId == widget.itemId &&
@@ -1967,7 +2178,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       // exit path; leaving unmounts the page, which disposes the controller.
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _leave();
+        if (didPop) return;
+        if (_chatPanelOpen) {
+          _closeChatPanel();
+          return;
+        }
+        unawaited(_leave());
       },
       child: Theme(
         // Player overlays sit on video: keep them dark with light bars
@@ -2026,7 +2242,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _subtitleMarginFraction * MediaQuery.sizeOf(context).height,
     );
     _syncSubtitleMarginsMode(controller, state.subtitleStyle.useMargins);
-    return Stack(
+    final client = _watchClient;
+    final roomChatAvailable = _roomChatAvailable;
+    final display = client?.chatDisplay.value ?? WatchChatDisplay.flow;
+    final Widget landscape = Stack(
       fit: StackFit.expand,
       children: <Widget>[
         // §10.9 b: the engine owns the render widget; the page only places it.
@@ -2035,8 +2254,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         // (set only after open() returns) let a fast-opening source init the VO
         // with no WinID, which aborts on assertion-enabled libmpv builds.
         controller.surface,
-        if(_watchClient!=null && widget.watchRoomId!=null) WatchLiveDanmaku(client:_watchClient!,roomId:widget.watchRoomId!),
-        // S17: danmaku above the video, below gestures / bars / subtitles.
+        // S17: source danmaku stays below wall-clock room messages.
         if (state.ready)
           Positioned.fill(
             child: DanmakuOverlay(
@@ -2044,7 +2262,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               position: state.position,
               playing: state.playing,
               settings: state.danmakuSettings,
+              topInset: roomChatAvailable && display == WatchChatDisplay.fly
+                  ? 60
+                  : 0,
             ),
+          ),
+        if (roomChatAvailable &&
+            !_chatPanelOpen &&
+            display != WatchChatDisplay.badge)
+          WatchRoomMessageLayer(
+            client: client!,
+            display: display,
+            chromeVisible: _controlsVisible && state.ready && !state.locked,
           ),
         if (state.ready && !state.locked)
           Positioned.fill(
@@ -2133,6 +2362,39 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             right: 0,
             child: _fade(_landscapeBottomBar(controller, state)),
           ),
+          if (state.duration > Duration.zero)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 2,
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  key: const Key('player-mini-progress'),
+                  opacity: _controlsVisible ? 0 : 1,
+                  duration: const Duration(milliseconds: 200),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      ColoredBox(color: Colors.white.withValues(alpha: 0.22)),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: FractionallySizedBox(
+                          key: const Key('player-mini-progress-played'),
+                          widthFactor:
+                              (state.position.inMilliseconds /
+                                      state.duration.inMilliseconds)
+                                  .clamp(0.0, 1.0),
+                          child: ColoredBox(
+                            color: Colors.white.withValues(alpha: 0.92),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           // On a short screen the bottom gradient reaches the transport row.
           // Keep its three buttons above that decorative hit target.
           Positioned.fill(child: _fade(_landscapeTransport(controller, state))),
@@ -2149,6 +2411,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               controlsVisible: false,
               client: _watchClient!,
               roomId: widget.watchRoomId!,
+              onOpen: _openChatPanel,
             ),
           ),
         if (widget.watchRoomId != null)
@@ -2167,6 +2430,38 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             bottom: 140,
             child: _skipButtons(controller, state),
           ),
+      ],
+    );
+    if (widget.watchRoomId == null) return landscape;
+    final panelWidth = (MediaQuery.sizeOf(context).width * .38).clamp(
+      300.0,
+      420.0,
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(child: landscape),
+        AnimatedContainer(
+          key: const Key('watch-chat-panel'),
+          width: _chatPanelOpen && roomChatAvailable ? panelWidth : 0,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+          color: const Color(0xFF17191D),
+          child: _chatPanelOpen && roomChatAvailable
+              ? ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.centerLeft,
+                    minWidth: panelWidth,
+                    maxWidth: panelWidth,
+                    child: WatchChatPanel(
+                      client: client!,
+                      roomId: widget.watchRoomId!,
+                      onClose: _closeChatPanel,
+                    ),
+                  ),
+                )
+              : null,
+        ),
       ],
     );
   }
@@ -2207,6 +2502,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     overlayColor: Colors.white.withValues(alpha: 0.12),
     trackHeight: 4.5,
     thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 9),
+    overlayShape: const RoundSliderOverlayShape(overlayRadius: 24),
   );
 
   /// Seek slider shared by the landscape bar and the portrait info region.
@@ -2269,12 +2565,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         if (showHeatmap) ...<Widget>[
-          DanmakuHeatmap(
-            key: const Key('danmaku-heatmap'),
-            comments: state.danmakuComments,
-            duration: total,
-            height: 6,
-            color: Colors.white,
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: _progressTrackInset,
+            ),
+            child: DanmakuHeatmap(
+              key: const Key('danmaku-heatmap'),
+              comments: state.danmakuComments,
+              duration: total,
+              height: 6,
+              color: Colors.white,
+            ),
           ),
           const SizedBox(height: 2),
         ],
@@ -2283,7 +2584,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// Use the same volume slider in the wide toolbar or the options sheet.
+  /// Volume slider used by the 更多 sheet in every layout (MP-PC01 D3).
   Widget _volumeControl(PlayerController controller, {VoidCallback? refresh}) {
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -2476,22 +2777,43 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          // Clock left of the full-width seek bar, like Yamby.
+          // MP-PC01 D5: position on the left, remaining time on the right.
           Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.only(right: AppSpacing.sm),
-                child: Text(
-                  '${formatPlaybackTime(shown)} / ${formatPlaybackTime(total)}',
-                  style: Theme.of(context).textTheme.labelMedium!.copyWith(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
-                    ],
+              SizedBox(
+                height: 48,
+                child: Center(
+                  child: Text(
+                    formatPlaybackTime(shown),
+                    key: const Key('player-time-position'),
+                    style: Theme.of(context).textTheme.labelMedium!.copyWith(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
                   ),
                 ),
               ),
+              const SizedBox(width: AppSpacing.sm),
               Expanded(child: _progressSlider(controller, state)),
+              const SizedBox(width: AppSpacing.sm),
+              SizedBox(
+                height: 48,
+                child: Center(
+                  child: Text(
+                    _remainingTime(total, shown),
+                    key: const Key('player-time-remaining'),
+                    style: Theme.of(context).textTheme.labelMedium!.copyWith(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
           _playbackTools(controller, state, portrait: false),
@@ -2536,32 +2858,67 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       if (id != null) unawaited(_goToEpisode(id));
                     },
                   ),
+                  const SizedBox(width: AppSpacing.sm),
                 ],
-                if (roomId != null && client != null) ...[
-                  WatchDanmakuButton(client: client, roomId: roomId),
-                  const SizedBox(width: AppSpacing.xs),
-                  WatchChatButton(
-                    compact: true,
-                    client: client,
-                    roomId: roomId,
-                  ),
-                ] else if (!roomPlayback) ...[
-                  TextButton.icon(
+                if (roomId != null) ...[
+                  PlayerToolPill(
                     key: const Key('player-danmaku-toggle'),
+                    icon: state.danmakuSettings.enabled
+                        ? Icons.speaker_notes
+                        : Icons.speaker_notes_off_outlined,
+                    label: '弹幕',
+                    active: state.danmakuSettings.enabled,
                     onPressed: () => unawaited(controller.toggleDanmaku()),
-                    icon: Icon(
-                      state.danmakuSettings.enabled
-                          ? Icons.speaker_notes
-                          : Icons.speaker_notes_off_outlined,
-                      size: 18,
-                    ),
-                    label: const Text('弹幕'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: state.danmakuSettings.enabled
-                          ? Colors.white
-                          : Colors.white70,
-                    ),
                   ),
+                  if (client != null && _roomMessages != null)
+                    ListenableBuilder(
+                      listenable: Listenable.merge(<Listenable>[
+                        client,
+                        client.voice,
+                        _roomMessages!,
+                      ]),
+                      builder: (context, _) {
+                        if (!_roomChatAvailable ||
+                            (portrait &&
+                                client.voice.phase == WatchVoicePhase.idle)) {
+                          return const SizedBox.shrink();
+                        }
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const SizedBox(width: AppSpacing.sm),
+                            if (!portrait && !_chatPanelOpen) ...<Widget>[
+                              WatchComposeButton(
+                                client: client,
+                                roomId: roomId,
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                            ],
+                            WatchChatToggle(
+                              client: client,
+                              roomId: roomId,
+                              messages: _roomMessages!,
+                              open: _chatPanelOpen,
+                              showIdle: !portrait,
+                              onPressed: portrait
+                                  ? () => _selectPortraitTab(_PortraitTab.chat)
+                                  : _toggleChatPanel,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                ] else if (!roomPlayback) ...[
+                  PlayerToolPill(
+                    key: const Key('player-danmaku-toggle'),
+                    icon: state.danmakuSettings.enabled
+                        ? Icons.speaker_notes
+                        : Icons.speaker_notes_off_outlined,
+                    label: '弹幕',
+                    active: state.danmakuSettings.enabled,
+                    onPressed: () => unawaited(controller.toggleDanmaku()),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
                   _rateMenu(controller, state),
                 ],
               ],
@@ -2570,8 +2927,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         ),
         _trackControl(controller),
         _subtitleControl(controller, state),
-        if (!portrait && MediaQuery.sizeOf(context).width >= 560)
-          _volumeControl(controller),
+        if (!portrait) _orientationButton(portrait: false),
       ],
     );
   }
