@@ -38,7 +38,7 @@
 
 - 用户要求暂时不进行真机验收及其他会影响正常工作的操作；本地实现、测试、探针、macOS 冒烟、APK 与文档证据整理已完成。
 - 用户进一步明确：在真机验收和双机联调完成前，暂时标记为 **暂时放行**。该状态只表示允许先使用当前本地交付，不表示 **已验收**；T5.4 与 T11.3 仍为待补验收项。
-- 阶段 A/B 已通过 PR #22 合并到 `main`（`eaca3da`）；本次提交准备发布 `v0.4.16`。恢复验收时从 `0.4.16-pc01.3` arm64 APK 及文末完成审计中的暂缓清单继续。
+- 阶段 A/B 已通过 PR #22 合并到 `main`（`eaca3da`），并已发布正式版 `v0.4.16`。恢复验收时从 `0.4.16-pc01.3` arm64 APK 及文末完成审计中的暂缓清单继续。
 
 ### 用户体验检查（实施完成后）
 
@@ -1064,6 +1064,7 @@ adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 - 2026-11-30 暂时放行：用户明确要求在真机验收和双机联调完成前，暂时标记为 **暂时放行**。当前状态改为暂时放行，但验收结论仍为未验收；T5.4 与 T11.3 保留为待补项。阶段 A/B 已按用户授权提交为 `b934933`，未推送、未合并。
 - 2026-11-30 合并与发布准备：解决 main S83 与本任务控件改动的两处冲突后，PR #22 的四项 CI 检查通过，L3 深度安全审查无发现；PR #22 已合并到 `main`（`eaca3da`）。本次按用户授权准备 `v0.4.16`，版本为 `0.4.16+1796008961`，更新说明见 `release/notes/v0.4.16.md`；T5.4 与 T11.3 仍暂缓，任务状态保持 **暂时放行**，不表示已验收。
 - 2026-11-30 `v0.4.16` 发布前门禁：按附录 B 顺序运行服务 `dart pub get`、`bash tool/check_layering.sh`、`flutter analyze`、`flutter test`，结果分别为 `Got dependencies!`、`layering ok`、`No issues found! (ran in 7.3s)`、`+1799: All tests passed!`；日志 `/tmp/mp-pc01-release-gates.log`，SHA-256 `44c3e82cce5ccbd811adcc5742ae29c64eb8651f21ad83d82e09404ddeb95da5`。`git diff --check` 通过。
+- 2026-11-30 `v0.4.16` 正式发布：发布提交 `8a9a761` 推送后 `app-ci` 运行 `46347203231` 通过；新提交的 L3 深度安全审查无发现。标签 `v0.4.16` 指向 `8a9a7618e3486b69dd0f3c5149e212d6856a80e0`，Release 流水线 `46348556879` 的校验、Android、Windows、macOS、GHCR 与发布 job 全部成功。GitHub Release 为 `https://github.com/SakuraLoveSmile/Media-Player/releases/tag/v0.4.16`，`publishedAt=2026-11-30T03:48:50Z`，非 draft、非 prerelease，正文与仓库更新日志一致。独立下载并复算的三个资产 SHA-256 均与 GitHub `digest` 相同：`MediaPlayer-android.apk` 154,966,148 字节 / `4ea2f38210bc1af47d23b09a3b5d24fc60d96d541de4b30c8eb16452edee2aa4`；`MediaPlayer-macos.zip` 57,346,811 字节 / `88ca73da6e1fd6be57d463af439cc0f2e2005b8824f2a3fe1dcbc7983a207dc8`；`MediaPlayer-windows-x64.zip` 44,484,762 字节 / `74347b93c17c021d2ff3ddfe149d03000abe9a6673359f7ae09929978fb749c5`。APK 元数据为 `versionName=0.4.16`、`versionCode=1796008961`、targetSdk 36、三个 ABI，签名证书 SHA-256 `766b6a19522b4da7a46729ee552ec0b16ca9a6fedf3d6e9affd4acd6a92cad98`；macOS `Info.plist` 为 `0.4.16` / `1796008961`，Windows zip 含 `media_player.exe`。GHCR `ghcr.io/sakuralovesmile/media-player-watch-together` 的 `v0.4.16`、`sha-8a9a7618e3486b69dd0f3c5149e212d6856a80e0` 与 `latest` 均解析到同一多架构索引摘要 `sha256:c3d395b3f2e49b16881cdf129aec9d791e20bc9598f25919d92d7790ad49beb6`。T5.4 与 T11.3 仍暂缓，任务状态保持 **暂时放行**，不表示已验收。
 
 ### 完成审计（2026-11-30）
 
@@ -1088,7 +1089,7 @@ adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 | T5.5：macOS 冒烟 | 当前 debug 构建实际播放 02:53→03:47→04:25，横竖往返、方向键与常驻行可见、无溢出；日志 `/tmp/mp-pc01-macos-r13.log` | 本地有证据 |
 | T5.6：WT05 指向 | WT05 指定追加行存在 | 本地有证据 |
 | T5.7：执行记录 | 本文件文末执行记录含 r13/r14 证据与已知覆盖缺口 | 本地有证据 |
-| T5.8：授权后单独提交/合入阶段 A | 用户后续授权提交全部改动；已提交 `b934933` / `ad12631` / `0ac620b`，经 PR #22 合并到 `main`（`eaca3da`） | 提交与合并已完成；发布按本次会话授权执行 |
+| T5.8：授权后单独提交/合入阶段 A | 用户后续授权提交全部改动；已提交 `b934933` / `ad12631` / `0ac620b`，经 PR #22 合并到 `main`（`eaca3da`），并发布 `v0.4.16` | 提交、合并与发布已完成 |
 | T6：新增消息组件、client 状态与测试 | `models.dart`、`watch_together_client.dart`、`watch_room_chat.dart`；24 条聊天测试 | 本地有证据 |
 | T7：片源弹幕 `topInset` | `danmaku_overlay.dart` 与 3 条轨道测试；房间探针 | 本地有证据 |
 | T8：横屏侧栏、返回优先关闭、来电/未读/不补播 | 横屏集成用例、动画中间帧与侧栏探针 | 本地有证据 |
@@ -1098,4 +1099,5 @@ adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 | T11.2：阶段 B 四道门禁 | 同一份 r14 门禁日志，1799/1799 | 本地有证据 |
 | T11.3：授权双机联调 | 未获用户确认且无设备；没有三显示方式、侧栏/返回、未读、`我`、跨机配色或语音入口的双机证据 | **暂时放行，双机联调暂缓** |
 | 构建与静态交付 | `0.4.16-pc01.3` 三 ABI 元数据、SHA-256、v2 签名、DEX；`git diff --check`；PR #22 合并后主工作区 HEAD `eaca3da` 且干净；探针不在仓库 | 本地有证据 |
-| 约束与状态 | 15 个改动文件命中白名单；依赖/服务 diff 为空；未碰播放地址、转码、会话解析或持久化键；已通过 PR #22 合并（`eaca3da`），`v0.4.16` 发布准备中 | **暂时放行**；未验收，只有用户可确认 **已验收** |
+| `v0.4.16` 正式发布 | Release `46348556879` 全部 job 成功；三个资产独立下载复算的 SHA-256 与 GitHub `digest` 一致；APK/macOS 版本与签名/结构已核对；GHCR 三个标签同摘要 | 线上有证据 |
+| 约束与状态 | 15 个改动文件命中白名单；依赖/服务 diff 为空；未碰播放地址、转码、会话解析或持久化键；已通过 PR #22 合并（`eaca3da`）并发布 `v0.4.16` | **暂时放行**；未验收，只有用户可确认 **已验收** |
