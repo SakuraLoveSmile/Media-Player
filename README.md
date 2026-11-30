@@ -17,6 +17,7 @@
   - F4：反馈组件（feedback_widget 0.17.0，唤醒后示范手绘圈选，宿主托管入口/唤醒/边缘反射设置、关闭前确认未提交内容，含宿主诊断日志采集）+ 设置页 + 在线更新（检查/下载/三平台安装）已实现并发布 `v0.4.15`（见 `docs/f4-notes.md`）；真机更新体验待确认
   - WAN：公网 HTTPS 直连在 OnePlus 实机验证；0.4.6 同步卡片地址到登录配置，0.4.7 修复 http:// 公网地址导致 PlaybackInfo 301 的播放失败
   - MP-TT01 / MP-WT01：离线下载/播放、MPV 画质设置、自建服务一起看（已合入 main，验证与测试版发布记录见 `docs/tasks/20261114-mp-wt01-watch-together.md`）
+  - MP-PC01：播放器横竖屏控件与一起看消息分区已合入 main；Android 真机与双机联调暂缓（见 `docs/tasks/20261129-mp-pc01-player-controls-layout.md`）
   - PGS、HDR：待验证
 
 ## 文档
