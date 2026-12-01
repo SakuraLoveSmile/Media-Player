@@ -48,11 +48,15 @@ void main() {
 
   tearDown(() => controller?.dispose());
 
-  LibrarySearchController build({LibraryService? service}) {
+  LibrarySearchController build({
+    LibraryService? service,
+    bool includeEpisodes = false,
+  }) {
     return controller = LibrarySearchController(
       service ?? library,
       FakePosterCache(),
       store: store,
+      includeEpisodes: includeEpisodes,
     );
   }
 
@@ -165,6 +169,37 @@ void main() {
       expect(library.searchRequests.last.types, 'Movie,Series,BoxSet,Person');
     });
   });
+  test('episode-inclusive search narrows 全部 and 单集 types', () {
+    fakeAsync((async) {
+      final search = build(includeEpisodes: true);
+      library.searchResults = <MediaItem>[
+        item('m-1', '冰海战记 剧场版'),
+        item('s-1', '冰海战记', type: 'Series'),
+        item('e-1', '冰海战记 第一集', type: 'Episode'),
+      ];
+
+      search.setQuery('冰海');
+      search.submit();
+      async.flushMicrotasks();
+      expect(library.searchRequests.single.types, 'Movie,Series,Episode');
+      expect(search.state.results.map((item) => item.id), <String>[
+        'm-1',
+        's-1',
+        'e-1',
+      ]);
+
+      search.toggleFilter(SearchFilter.episodes);
+      async.flushMicrotasks();
+      expect(library.searchRequests.last.types, 'Episode');
+      expect(search.state.results.single.id, 'e-1');
+
+      search.toggleFilter(SearchFilter.all);
+      async.flushMicrotasks();
+      expect(library.searchRequests.last.types, 'Movie,Series,Episode');
+      expect(search.state.results, hasLength(3));
+    });
+  });
+
   test('toggling a type off falls back to 全部 (S50)', () {
     fakeAsync((async) {
       final search = build();

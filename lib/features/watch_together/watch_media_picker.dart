@@ -12,32 +12,69 @@ class WatchMediaSelection {
   final String? sourceId;
 }
 
+/// Reloads the playable detail and lets every member use the same source.
+Future<WatchMediaSelection?> resolveWatchMediaSelection(
+  BuildContext context,
+  LibraryService library,
+  MediaItem item,
+) async {
+  final detail = await library.item(item.id);
+  if (!context.mounted) return null;
+  final sources = detail.mediaSources;
+  String? source = sources.firstOrNull?.id;
+  if (sources.length > 1) {
+    source = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('所有成员使用同一版本'),
+        children: [
+          for (final entry in sources)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, entry.id),
+              child: Text(
+                entry.name?.isNotEmpty == true ? entry.name! : entry.container,
+              ),
+            ),
+        ],
+      ),
+    );
+    if (source == null) return null;
+  }
+  return WatchMediaSelection(detail, source);
+}
+
 /// Reuses the signed-in library: the room never invents or shares stream URLs.
 class WatchMediaPicker extends StatefulWidget {
-  const WatchMediaPicker({super.key, required this.library});
+  const WatchMediaPicker({
+    super.key,
+    required this.library,
+    required this.initialItem,
+  });
+
   final LibraryService library;
+  final MediaItem initialItem;
+
   @override
   State<WatchMediaPicker> createState() => _WatchMediaPickerState();
 }
 
 class _WatchMediaPickerState extends State<WatchMediaPicker> {
-  final _query = TextEditingController();
   List<MediaItem> _items = [];
   String? _error;
   bool _busy = false;
   int _generation = 0;
-  String _heading = '继续观看与最近入库';
+  String _heading = '选择影片';
   String? _selectedSeriesId;
+
   @override
   void initState() {
     super.initState();
-    unawaited(_search());
+    unawaited(_select(widget.initialItem));
   }
 
   @override
   void dispose() {
     _generation++;
-    _query.dispose();
     super.dispose();
   }
 
@@ -63,29 +100,6 @@ class _WatchMediaPickerState extends State<WatchMediaPicker> {
     }
   }
 
-  Future<void> _search() => _fetch(() async {
-    final query = _query.text.trim();
-    if (query.isNotEmpty) {
-      return (await widget.library.search(
-        query,
-        types: 'Movie,Series,Episode',
-      )).items;
-    }
-    final recent = await widget.library.resumable();
-    final latest = await widget.library.items(
-      '',
-      sortBy: 'DateCreated',
-      sortOrder: 'Descending',
-      limit: 30,
-      includeItemTypes: 'Movie,Series,Episode',
-    );
-    final unique = <String, MediaItem>{
-      for (final item in [...recent.items, ...latest.items]) item.id: item,
-    };
-    return unique.values
-        .where((item) => ['Movie', 'Series', 'Episode'].contains(item.type))
-        .toList();
-  }, '选择电影或单集');
   Future<void> _select(MediaItem item) async {
     if (item.type == 'Series') {
       _selectedSeriesId = item.id;
@@ -105,33 +119,17 @@ class _WatchMediaPickerState extends State<WatchMediaPicker> {
       return;
     }
     if (item.type != 'Movie' && item.type != 'Episode') return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
-      final detail = await widget.library.item(item.id);
-      if (!mounted) return;
-      final sources = detail.mediaSources;
-      String? source = sources.firstOrNull?.id;
-      if (sources.length > 1) {
-        source = await showDialog<String>(
-          context: context,
-          builder: (context) => SimpleDialog(
-            title: const Text('所有成员使用同一版本'),
-            children: [
-              for (final entry in sources)
-                SimpleDialogOption(
-                  onPressed: () => Navigator.pop(context, entry.id),
-                  child: Text(
-                    entry.name?.isNotEmpty == true
-                        ? entry.name!
-                        : entry.container,
-                  ),
-                ),
-            ],
-          ),
-        );
-        if (source == null) return;
-      }
-      if (mounted) Navigator.pop(context, WatchMediaSelection(detail, source));
+      final selection = await resolveWatchMediaSelection(
+        context,
+        widget.library,
+        item,
+      );
+      if (mounted && selection != null) Navigator.pop(context, selection);
     } catch (_) {
       if (mounted) setState(() => _error = '无法读取片源，请重试');
     } finally {
@@ -145,41 +143,17 @@ class _WatchMediaPickerState extends State<WatchMediaPicker> {
     onBack: () => Navigator.pop(context),
     child: Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: TextField(
-            key: const Key('watch-media-search'),
-            controller: _query,
-            decoration: InputDecoration(
-              labelText: '搜索电影、剧集或单集',
-              suffixIcon: IconButton(
-                onPressed: _busy ? null : _search,
-                icon: const Icon(Icons.search),
-              ),
-            ),
-            onSubmitted: (_) => _search(),
-          ),
-        ),
         if (_busy) const LinearProgressIndicator(),
         if (_error != null)
           Padding(padding: const EdgeInsets.all(16), child: Text(_error!)),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Expanded(child: Text(_heading)),
-              TextButton(
-                onPressed: _busy ? null : _search,
-                child: const Text('返回搜索'),
-              ),
-            ],
-          ),
+          child: Row(children: [Expanded(child: Text(_heading))]),
         ),
         Expanded(
           child: ListView(
             children: [
-              if (!_busy && _items.isEmpty)
-                const ListTile(title: Text('暂无结果，试试搜索影片名称')),
+              if (!_busy && _items.isEmpty) const ListTile(title: Text('暂无结果')),
               for (final item in _items)
                 ListTile(
                   key: ValueKey('watch-pick-${item.id}'),

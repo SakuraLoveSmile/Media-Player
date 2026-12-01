@@ -132,7 +132,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: AppRoutes.search,
-        pageBuilder: (context, state) => appPage(state, const SearchPage()),
+        pageBuilder: (context, state) => appPage(
+          state,
+          SearchPage(
+            selectionMode: state.uri.queryParameters['pick'] == 'watch',
+          ),
+        ),
       ),
       GoRoute(
         path: AppRoutes.favorites,

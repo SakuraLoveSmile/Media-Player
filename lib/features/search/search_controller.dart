@@ -15,7 +15,7 @@ import '../../data/library/poster_image_provider.dart';
 import '../../data/models/media_item.dart';
 import '../../data/storage/key_value_store.dart';
 
-enum SearchFilter { all, movies, series, collections, persons }
+enum SearchFilter { all, movies, series, collections, persons, episodes }
 
 class SearchState {
   const SearchState({
@@ -78,8 +78,10 @@ class LibrarySearchController extends ChangeNotifier {
     this._posters, {
     KeyValueStore? store,
     Duration debounce = const Duration(milliseconds: 300),
+    bool includeEpisodes = false,
   }) : _store = store,
-       _debounce = debounce;
+       _debounce = debounce,
+       _includeEpisodes = includeEpisodes;
 
   static const String historyKey = 'search.history.v1';
   static const int maxHistory = 8;
@@ -88,6 +90,7 @@ class LibrarySearchController extends ChangeNotifier {
   final PosterCache _posters;
   final KeyValueStore? _store;
   final Duration _debounce;
+  final bool _includeEpisodes;
 
   SearchState _state = const SearchState();
   Timer? _debounceTimer;
@@ -180,10 +183,13 @@ class LibrarySearchController extends ChangeNotifier {
         SearchFilter.series: 'Series',
         SearchFilter.collections: 'BoxSet',
         SearchFilter.persons: 'Person',
+        SearchFilter.episodes: 'Episode',
       };
       final bool all = filters.isEmpty || filters.contains(SearchFilter.all);
       final String types = all
-          ? 'Movie,Series,BoxSet,Person'
+          ? _includeEpisodes
+                ? 'Movie,Series,Episode'
+                : 'Movie,Series,BoxSet,Person'
           : filters
                 .map((SearchFilter f) => typeNames[f])
                 .whereType<String>()

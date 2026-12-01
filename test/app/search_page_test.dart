@@ -12,6 +12,8 @@ import 'package:media_player/data/models/auth_session.dart';
 import 'package:media_player/data/models/library_view.dart';
 import 'package:media_player/data/models/media_item.dart';
 import 'package:media_player/data/models/server_profile.dart';
+import 'package:media_player/features/search/search_page.dart';
+import 'package:media_player/ui/app_bottom_nav.dart';
 
 import '../support/fake_library_service.dart';
 import '../support/fake_playback_engine.dart';
@@ -72,24 +74,26 @@ void main() {
     engine = FakePlaybackEngine();
   });
 
-  Future<void> pumpSearch(WidgetTester tester) async {
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          bootstrapProvider.overrideWith(
-            (ref) async => AppServices(
-              auth: StaticAuth(),
-              library: library,
-              posters: FakePosterCache(),
-              playback: FakePlaybackService(),
-              createEngine: () => engine,
-              createReporter: FakePlaybackReporter.new,
-            ),
+  Widget withServices(Widget child) {
+    return ProviderScope(
+      overrides: [
+        bootstrapProvider.overrideWith(
+          (ref) async => AppServices(
+            auth: StaticAuth(),
+            library: library,
+            posters: FakePosterCache(),
+            playback: FakePlaybackService(),
+            createEngine: () => engine,
+            createReporter: FakePlaybackReporter.new,
           ),
-        ],
-        child: const MediaPlayerApp(),
-      ),
+        ),
+      ],
+      child: child,
     );
+  }
+
+  Future<void> pumpSearch(WidgetTester tester) async {
+    await tester.pumpWidget(withServices(const MediaPlayerApp()));
     await tester.pumpAndSettle();
     // P1: land on home, then open the library to reach its search action.
     ProviderScope.containerOf(tester.element(find.byType(MediaPlayerApp)))
@@ -97,6 +101,37 @@ void main() {
         .go(AppRoutes.library);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('library-search')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> pumpSelectionSearch(
+    WidgetTester tester, {
+    required ValueChanged<MediaItem?> onSelected,
+  }) async {
+    await tester.pumpWidget(
+      withServices(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                key: const Key('open-selection-search'),
+                onPressed: () async {
+                  final selected = await Navigator.of(context).push<MediaItem>(
+                    MaterialPageRoute<MediaItem>(
+                      builder: (_) => const SearchPage(selectionMode: true),
+                    ),
+                  );
+                  onSelected(selected);
+                },
+                child: const Text('打开选片搜索'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-selection-search')));
     await tester.pumpAndSettle();
   }
 
@@ -324,6 +359,71 @@ void main() {
     expect(movies, lessThan(series));
     expect(series, lessThan(people));
   });
+
+  testWidgets('selection mode hides ordinary navigation and cancels back', (
+    tester,
+  ) async {
+    MediaItem? selected;
+    await pumpSelectionSearch(tester, onSelected: (item) => selected = item);
+
+    expect(find.byType(AppBottomNav), findsNothing);
+    expect(find.byKey(const Key('search-filter-episodes')), findsOneWidget);
+    expect(find.byKey(const Key('search-filter-collections')), findsNothing);
+    expect(find.byKey(const Key('search-filter-persons')), findsNothing);
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    expect(selected, isNull);
+    expect(find.byType(SearchPage), findsNothing);
+    expect(find.text('打开选片搜索'), findsOneWidget);
+  });
+
+  testWidgets('selection mode groups episodes with playable result types', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    library.searchResults = <MediaItem>[
+      fakeItem('m-1', name: '冰海战记 剧场版'),
+      const MediaItem(id: 's-1', name: '冰海战记', type: 'Series'),
+      const MediaItem(id: 'e-1', name: '冰海战记 第一集', type: 'Episode'),
+    ];
+    await pumpSelectionSearch(tester, onSelected: (_) {});
+
+    await type(tester, '冰海');
+
+    expect(library.searchRequests.single.types, 'Movie,Series,Episode');
+    expect(find.byKey(const Key('search-group-Movie')), findsOneWidget);
+    expect(find.byKey(const Key('search-group-Series')), findsOneWidget);
+    expect(find.byKey(const Key('search-group-Episode')), findsOneWidget);
+  });
+
+  for (final itemType in <String>['Movie', 'Series', 'Episode']) {
+    testWidgets('selection mode returns $itemType without opening its page', (
+      tester,
+    ) async {
+      library.searchResults = <MediaItem>[
+        MediaItem(id: 'selected', name: '待选$itemType', type: itemType),
+      ];
+      MediaItem? selected;
+      await pumpSelectionSearch(tester, onSelected: (item) => selected = item);
+
+      await type(tester, '待选');
+      await tester.tap(find.text('待选$itemType'));
+      await tester.pumpAndSettle();
+
+      expect(selected?.id, 'selected');
+      expect(selected?.type, itemType);
+      expect(find.byType(SearchPage), findsNothing);
+      expect(find.byKey(const Key('detail-title')), findsNothing);
+      expect(find.byKey(const Key('series-back')), findsNothing);
+      expect(library.detailRequests, isEmpty);
+      expect(library.seasonsRequests, isEmpty);
+    });
+  }
 
   testWidgets('a search failure shows copy with a retry', (tester) async {
     library.searchFailure = Exception('socket closed');
