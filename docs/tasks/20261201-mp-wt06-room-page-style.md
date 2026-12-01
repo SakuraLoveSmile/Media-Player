@@ -30,3 +30,9 @@
 - 构建：`build/app/outputs/flutter-apk/app-debug.apk`，SHA-256 `8c4330f3163e8f2fd3ef20a2ccfc6aa45698be00f6f88496733d9fc722fd5281`。
 - 签名与设备原应用一致，`adb install -r` 返回 `Success`，保留原有应用数据。
 - 安装后版本为 `0.4.16`（versionCode `1796008961`），已启动并确认进程存在。用户于 2026-12-01 完成真机体验。
+
+## 提交与 PR
+
+- 分支：`feat/20261201-mp-wt06-watch-room-search`
+- 功能提交：`a0fc18f`
+- PR：https://github.com/SakuraLoveSmile/Media-Player/pull/23
