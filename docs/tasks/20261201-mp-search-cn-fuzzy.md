@@ -4,7 +4,7 @@
 - 基线：`main@eab4115be82c1d26440fcde820c700515ef5d421`
 - 分支：`codex/feat/20261201-mp-search-cn-fuzzy-chinese-fuzzy-search`
 - 工作树：`/Users/sakurasep/Documents/Code/Project/Project Worktree/personal-mediaplayer/20261201-feat-mp-search-cn-fuzzy-chinese-fuzzy-search`
-- 交付约束：不自动提交、推送、合并或发布；工作树保留供用户体验。
+- 交付约束：应用户授权已提交并创建草稿 PR #24；未合并、未发布，工作树保留供用户体验。
 
 ## 范围
 
@@ -67,5 +67,7 @@
 
 ## 保留与后续合入
 
-- 工作树保留原因：供用户按上述步骤体验，不在未授权情况下提交或合并。
-- 后续合入节点：用户明确授权后，在目标分支复跑质量门，再按项目约定清理本任务 worktree 并复查 `git worktree list`。
+- 功能提交：`d2acdc7 feat(search): 增加中文与拼音模糊匹配`。
+- PR：[#24](https://github.com/SakuraLoveSmile/Media-Player/pull/24)（草稿，待体验）。
+- 工作树保留原因：供用户按上述步骤体验；提交和 PR 已获授权，合并尚未授权。
+- 后续合入节点：用户体验确认并明确授权合并后，在目标分支复跑质量门，再按项目约定清理本任务 worktree 并复查 `git worktree list`。
