@@ -463,6 +463,12 @@ class _Library implements LibraryService {
     int limit = 60,
   }) async => _page;
   @override
+  Future<ItemsPage> listSearchableItems({
+    required String types,
+    int startIndex = 0,
+    int limit = 200,
+  }) async => _page;
+  @override
   Future<ItemsPage> items(
     String viewId, {
     int startIndex = 0,

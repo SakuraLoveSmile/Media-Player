@@ -82,6 +82,14 @@ abstract interface class LibraryService {
     int limit = 60,
   });
 
+  /// Paginated titles for the local fuzzy-search index. This deliberately
+  /// omits `SearchTerm`; callers page through the whole searchable library.
+  Future<ItemsPage> listSearchableItems({
+    required String types,
+    int startIndex = 0,
+    int limit = 200,
+  });
+
   /// Favorites list (S8): `Filters=IsFavorite`, paginated and sortable.
   /// [types] is the `IncludeItemTypes` list; [sortBy] / [sortOrder] map straight
   /// onto the Emby query. [genre] / [year] narrow the list (S39 收藏筛选).

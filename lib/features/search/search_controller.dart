@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 
 import '../../core/errors/app_error.dart';
 import '../../core/errors/emby_exception.dart';
+import '../../data/library/library_search_index.dart';
 import '../../data/library/library_service.dart';
 import '../../data/library/poster_cache.dart';
 import '../../data/library/poster_image_provider.dart';
@@ -77,16 +78,20 @@ class LibrarySearchController extends ChangeNotifier {
     this._library,
     this._posters, {
     KeyValueStore? store,
+    LibrarySearchIndex? searchIndex,
     Duration debounce = const Duration(milliseconds: 300),
   }) : _store = store,
+       _searchIndex = searchIndex,
        _debounce = debounce;
 
   static const String historyKey = 'search.history.v1';
   static const int maxHistory = 8;
+  static const int maxResults = 60;
 
   final LibraryService _library;
   final PosterCache _posters;
   final KeyValueStore? _store;
+  final LibrarySearchIndex? _searchIndex;
   final Duration _debounce;
 
   SearchState _state = const SearchState();
@@ -136,6 +141,7 @@ class LibrarySearchController extends ChangeNotifier {
           loading: false,
           loaded: false,
           error: null,
+          unauthorized: false,
         ),
       );
       return;
@@ -172,39 +178,123 @@ class LibrarySearchController extends ChangeNotifier {
   Future<void> _run() async {
     final int seq = ++_seq;
     final String query = _state.query.trim();
-    _set(_state.copyWith(loading: true, error: null));
-    try {
-      final Set<SearchFilter> filters = _state.filters;
-      const Map<SearchFilter, String> typeNames = <SearchFilter, String>{
-        SearchFilter.movies: 'Movie',
-        SearchFilter.series: 'Series',
-        SearchFilter.collections: 'BoxSet',
-        SearchFilter.persons: 'Person',
-      };
-      final bool all = filters.isEmpty || filters.contains(SearchFilter.all);
-      final String types = all
-          ? 'Movie,Series,BoxSet,Person'
-          : filters
-                .map((SearchFilter f) => typeNames[f])
-                .whereType<String>()
-                .join(',');
-      final page = await _library.search(query, types: types);
-      if (_disposed || seq != _seq) return;
-      _set(_state.copyWith(results: page.items, loading: false, loaded: true));
+    final String types = _typesFor(_state.filters);
+    _set(
+      _state.copyWith(
+        results: const <MediaItem>[],
+        loading: true,
+        loaded: false,
+        error: null,
+        unauthorized: false,
+      ),
+    );
+
+    var serverDone = false;
+    var serverFailed = false;
+    var localDone = _searchIndex == null;
+    Object? serverError;
+    List<MediaItem> serverItems = const <MediaItem>[];
+    List<MediaItem> localItems = const <MediaItem>[];
+    var remembered = false;
+
+    bool current() => !_disposed && seq == _seq;
+
+    void rememberOnce() {
+      if (remembered) return;
+      remembered = true;
       unawaited(_remember(query));
-    } catch (error) {
-      if (_disposed || seq != _seq) return;
-      final bool unauthorized =
-          error is EmbyException && error.code == AppErrorCode.unauthorized;
+    }
+
+    void publish() {
+      if (!current()) return;
+      final merged = _merge(localItems, serverItems);
+      final bothDone = serverDone && localDone;
+      String? error;
+      var unauthorized = false;
+      if (bothDone && merged.isEmpty && serverFailed) {
+        final failure = serverError;
+        unauthorized =
+            failure is EmbyException &&
+            failure.code == AppErrorCode.unauthorized;
+        error = unauthorized ? null : searchErrorMessage(failure!);
+      }
       _set(
         _state.copyWith(
-          loading: false,
-          loaded: true,
-          error: unauthorized ? null : searchErrorMessage(error),
+          results: merged,
+          loading: !bothDone,
+          loaded: bothDone,
+          error: error,
           unauthorized: unauthorized,
         ),
       );
     }
+
+    Future<void> runServer() async {
+      try {
+        final page = await _library.search(query, types: types);
+        if (!current()) return;
+        serverItems = page.items;
+        serverDone = true;
+        rememberOnce();
+        publish();
+      } catch (error) {
+        if (!current()) return;
+        serverError = error;
+        serverFailed = true;
+        serverDone = true;
+        publish();
+      }
+    }
+
+    Future<void> runLocal() async {
+      final index = _searchIndex;
+      if (index == null) return;
+      try {
+        localItems = await index.search(query, types: types);
+      } catch (_) {
+        localItems = const <MediaItem>[];
+      }
+      if (!current()) return;
+      localDone = true;
+      publish();
+    }
+
+    unawaited(runServer());
+    unawaited(runLocal());
+  }
+
+  List<MediaItem> _merge(List<MediaItem> local, List<MediaItem> server) {
+    final serverById = <String, MediaItem>{};
+    for (final item in server) {
+      serverById.putIfAbsent(item.id, () => item);
+    }
+    final merged = <MediaItem>[];
+    final seen = <String>{};
+    for (final item in local) {
+      if (!seen.add(item.id)) continue;
+      merged.add(serverById[item.id] ?? item);
+    }
+    for (final item in server) {
+      if (!seen.add(item.id)) continue;
+      merged.add(item);
+    }
+    return merged.take(maxResults).toList(growable: false);
+  }
+
+  String _typesFor(Set<SearchFilter> filters) {
+    const Map<SearchFilter, String> typeNames = <SearchFilter, String>{
+      SearchFilter.movies: 'Movie',
+      SearchFilter.series: 'Series',
+      SearchFilter.collections: 'BoxSet',
+      SearchFilter.persons: 'Person',
+    };
+    final bool all = filters.isEmpty || filters.contains(SearchFilter.all);
+    return all
+        ? 'Movie,Series,BoxSet,Person'
+        : filters
+              .map((SearchFilter f) => typeNames[f])
+              .whereType<String>()
+              .join(',');
   }
 
   Future<void> _remember(String term) async {

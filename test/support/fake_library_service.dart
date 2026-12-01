@@ -333,6 +333,36 @@ class FakeLibraryService implements LibraryService {
     );
   }
 
+  /// Local-index double: pages through [searchableItems] by type.
+  List<MediaItem> searchableItems = const <MediaItem>[];
+  Object? searchableFailure;
+  final List<({String types, int startIndex, int limit})> searchableRequests =
+      <({String types, int startIndex, int limit})>[];
+
+  @override
+  Future<ItemsPage> listSearchableItems({
+    required String types,
+    int startIndex = 0,
+    int limit = 200,
+  }) async {
+    searchableRequests.add((
+      types: types,
+      startIndex: startIndex,
+      limit: limit,
+    ));
+    final error = searchableFailure;
+    if (error != null) throw error;
+    final wanted = types.split(',');
+    final all = searchableItems
+        .where((item) => wanted.contains(item.type))
+        .toList(growable: false);
+    return ItemsPage(
+      items: all.skip(startIndex).take(limit).toList(growable: false),
+      totalRecordCount: all.length,
+      startIndex: startIndex,
+    );
+  }
+
   /// Favorites double (S8/S39): [favoriteResults] filtered by the requested
   /// types/genre/year and paginated, or [favoritesPage] returned verbatim when
   /// set. [favoritesFailure] drives the error path.

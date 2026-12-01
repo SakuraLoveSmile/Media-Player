@@ -261,6 +261,32 @@ class LibraryRepository implements LibraryService {
   }
 
   @override
+  Future<ItemsPage> listSearchableItems({
+    required String types,
+    int startIndex = 0,
+    int limit = 200,
+  }) async {
+    if (startIndex < 0) {
+      throw ArgumentError.value(startIndex, 'startIndex', 'must be >= 0');
+    }
+    if (limit <= 0) {
+      throw ArgumentError.value(limit, 'limit', 'must be > 0');
+    }
+    final json = await _session.authorizedGet(
+      _uri('/Users/$_userId/Items', <String, String>{
+        'Recursive': 'true',
+        'IncludeItemTypes': types,
+        'Fields': listFields,
+        'SortBy': 'SortName',
+        'SortOrder': 'Ascending',
+        'StartIndex': '$startIndex',
+        'Limit': '$limit',
+      }),
+    );
+    return ItemsPage.fromJson(json, fallbackStartIndex: startIndex);
+  }
+
+  @override
   Future<ItemsPage> favorites({
     String types = 'Movie,Series',
     int startIndex = 0,

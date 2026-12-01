@@ -8,6 +8,9 @@ import 'package:media_player/app/services.dart';
 import 'package:media_player/core/network/endpoint_kind.dart';
 import 'package:media_player/core/router/app_routes.dart';
 import 'package:media_player/data/auth/auth_service.dart';
+import 'package:media_player/data/library/library_search_index.dart';
+import 'package:media_player/data/library/search_index_entry.dart';
+import 'package:media_player/data/library/search_text_index.dart';
 import 'package:media_player/data/models/auth_session.dart';
 import 'package:media_player/data/models/library_view.dart';
 import 'package:media_player/data/models/media_item.dart';
@@ -58,6 +61,23 @@ class StaticAuth implements AuthService {
   Future<void> handleUnauthorized() async {}
 }
 
+class FixtureSearchIndex implements LibrarySearchIndex {
+  FixtureSearchIndex(this.items);
+
+  final List<MediaItem> items;
+
+  @override
+  Future<List<MediaItem>> search(
+    String query, {
+    required String types,
+    int limit = 60,
+  }) async {
+    final matches = SearchTextIndex(items.map(SearchIndexEntry.fromMediaItem))
+        .search(query, types: types, limit: limit);
+    return matches.map((entry) => entry.toMediaItem()).toList(growable: false);
+  }
+}
+
 void main() {
   late FakeLibraryService library;
   late FakePlaybackEngine engine;
@@ -72,7 +92,10 @@ void main() {
     engine = FakePlaybackEngine();
   });
 
-  Future<void> pumpSearch(WidgetTester tester) async {
+  Future<void> pumpSearch(
+    WidgetTester tester, {
+    LibrarySearchIndex? searchIndex,
+  }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -84,6 +107,7 @@ void main() {
               playback: FakePlaybackService(),
               createEngine: () => engine,
               createReporter: FakePlaybackReporter.new,
+              searchIndex: searchIndex,
             ),
           ),
         ],
@@ -125,6 +149,33 @@ void main() {
     expect(library.searchRequests.single.term, '冰海');
     expect(find.text('冰海战记'), findsOneWidget);
     expect(find.text('冰海战记 剧场版'), findsOneWidget);
+  });
+
+  testWidgets('local pinyin and typo matches appear and keep type filtering', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    library.searchResults = <MediaItem>[];
+    final index = FixtureSearchIndex(<MediaItem>[
+      const MediaItem(id: 's-1', name: '冰海战记', type: 'Series'),
+      const MediaItem(id: 'm-1', name: '冰海战记 剧场版', type: 'Movie'),
+    ]);
+    await pumpSearch(tester, searchIndex: index);
+
+    await type(tester, 'bhzj');
+    expect(find.text('冰海战记'), findsOneWidget);
+
+    await type(tester, '冰海占记');
+    expect(find.text('冰海战记'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('search-filter-series')));
+    await tester.pumpAndSettle();
+    expect(library.searchRequests.last.types, 'Series');
+    expect(find.text('冰海战记'), findsOneWidget);
+    expect(find.text('冰海战记 剧场版'), findsNothing);
   });
 
   testWidgets('the type chips cover 合集 and 演员 and narrow the request', (

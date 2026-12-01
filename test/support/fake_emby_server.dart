@@ -89,6 +89,9 @@ class FakeEmbyServer {
         },
       );
 
+  /// Reply for the local fuzzy-search index query (no `SearchTerm`).
+  List<Map<String, dynamic>> searchableItems = <Map<String, dynamic>>[];
+
   /// Reply for a favorites query (`Filters=IsFavorite`, S8).
   List<Map<String, dynamic>> favoriteItems = <Map<String, dynamic>>[];
 
@@ -281,6 +284,26 @@ class FakeEmbyServer {
           await _json(response, 200, <String, dynamic>{
             'Items': slice,
             'TotalRecordCount': boxsetItems.length,
+            'StartIndex': start,
+          });
+          return;
+        }
+        final query = request.uri.queryParameters;
+        final requestedTypes = (query['IncludeItemTypes'] ?? '').split(',');
+        final isSearchIndexQuery =
+            !query.containsKey('SearchTerm') &&
+            !query.containsKey('AnyProviderIdEquals') &&
+            requestedTypes.contains('BoxSet');
+        if (isSearchIndexQuery) {
+          final start = int.tryParse(query['StartIndex'] ?? '') ?? 0;
+          final limit = int.tryParse(query['Limit'] ?? '') ?? 200;
+          final slice = searchableItems
+              .skip(start)
+              .take(limit)
+              .toList(growable: false);
+          await _json(response, 200, <String, dynamic>{
+            'Items': slice,
+            'TotalRecordCount': searchableItems.length,
             'StartIndex': start,
           });
           return;

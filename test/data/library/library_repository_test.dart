@@ -113,6 +113,35 @@ void main() {
     expect(third.startIndex, 120);
   });
 
+  test('listSearchableItems pages without SearchTerm', () async {
+    server.searchableItems = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'Id': 'series-1',
+        'Name': '冰海战记',
+        'Type': 'Series',
+        'ProductionYear': 2019,
+      },
+    ];
+
+    final page = await library.listSearchableItems(
+      types: 'Movie,Series,BoxSet,Person',
+      startIndex: 0,
+      limit: 200,
+    );
+
+    expect(page.items.single.id, 'series-1');
+    final query = server.lastItemsQuery!;
+    expect(query['Recursive'], 'true');
+    expect(query['IncludeItemTypes'], 'Movie,Series,BoxSet,Person');
+    expect(query['Fields'], LibraryRepository.listFields);
+    expect(query['SortBy'], 'SortName');
+    expect(query['SortOrder'], 'Ascending');
+    expect(query['StartIndex'], '0');
+    expect(query['Limit'], '200');
+    expect(query.containsKey('SearchTerm'), isFalse);
+    expect(query.containsKey('ParentId'), isFalse);
+  });
+
   group('lookup for 求片', () {
     test('findByTmdb sends AnyProviderIdEquals and parses the hit', () async {
       server.lookupItems = <Map<String, dynamic>>[
