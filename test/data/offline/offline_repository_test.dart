@@ -591,18 +591,34 @@ void main() {
   test(
     'resume refuses another account and redirect never forwards token',
     () async {
-      redirect = true;
-      await repository.enqueue(movie);
-      await waitFor(
-        () => repository.entries.single.status == OfflineStatus.failed,
+      // Hold the release write of the failed transfer: the entry already reads
+      // `failed` while the transfer is still in flight. A retry in that window
+      // must report the account mismatch instead of being swallowed as a no-op.
+      final gate = _RenameGate(
+        holdIndexWrite: (snapshot) => snapshot.contains('"status":"failed"'),
       );
-      expect(tokens, hasLength(1));
-      session.userId = 'other-user';
-      await expectLater(
-        repository.resume(repository.entries.single.id),
-        throwsStateError,
-      );
-      expect(tokens, hasLength(1));
+      final previous = gate.install();
+      try {
+        redirect = true;
+        await repository.enqueue(movie);
+        await gate.indexPaused.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => fail('The failed index write was never paused'),
+        );
+        expect(repository.entries.single.status, OfflineStatus.failed);
+        expect(tokens, hasLength(1));
+        session.userId = 'other-user';
+        await expectLater(
+          repository.resume(repository.entries.single.id),
+          throwsStateError,
+        );
+        expect(tokens, hasLength(1));
+      } finally {
+        gate.open();
+        gate.restore(previous);
+      }
+      // Let the released write land before the tearDown removes the directory.
+      await repository.pause(repository.entries.single.id);
     },
   );
 

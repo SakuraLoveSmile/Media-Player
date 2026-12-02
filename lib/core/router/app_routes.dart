@@ -14,6 +14,9 @@ abstract final class AppRoutes {
   static const String person = '/person';
   static const String collection = '/collection';
   static const String search = '/search';
+
+  /// Search in watch-together picker mode; playable results pop back to the room.
+  static String searchForWatchTogether() => '$search?pick=watch';
   static const String favorites = '/favorites';
   static const String player = '/player';
   static const String series = '/series';

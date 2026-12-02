@@ -16,7 +16,7 @@ import '../../data/library/poster_image_provider.dart';
 import '../../data/models/media_item.dart';
 import '../../data/storage/key_value_store.dart';
 
-enum SearchFilter { all, movies, series, collections, persons }
+enum SearchFilter { all, movies, series, collections, persons, episodes }
 
 class SearchState {
   const SearchState({
@@ -80,9 +80,11 @@ class LibrarySearchController extends ChangeNotifier {
     KeyValueStore? store,
     LibrarySearchIndex? searchIndex,
     Duration debounce = const Duration(milliseconds: 300),
+    bool includeEpisodes = false,
   }) : _store = store,
        _searchIndex = searchIndex,
-       _debounce = debounce;
+       _debounce = debounce,
+       _includeEpisodes = includeEpisodes;
 
   static const String historyKey = 'search.history.v1';
   static const int maxHistory = 8;
@@ -93,6 +95,7 @@ class LibrarySearchController extends ChangeNotifier {
   final KeyValueStore? _store;
   final LibrarySearchIndex? _searchIndex;
   final Duration _debounce;
+  final bool _includeEpisodes;
 
   SearchState _state = const SearchState();
   Timer? _debounceTimer;
@@ -281,20 +284,26 @@ class LibrarySearchController extends ChangeNotifier {
     return merged.take(maxResults).toList(growable: false);
   }
 
+  /// S50 chips + WT06 picker: [includeEpisodes] swaps the 全部 type set for
+  /// the playable one, so 一起看选片 can find single episodes.
   String _typesFor(Set<SearchFilter> filters) {
     const Map<SearchFilter, String> typeNames = <SearchFilter, String>{
       SearchFilter.movies: 'Movie',
       SearchFilter.series: 'Series',
       SearchFilter.collections: 'BoxSet',
       SearchFilter.persons: 'Person',
+      SearchFilter.episodes: 'Episode',
     };
     final bool all = filters.isEmpty || filters.contains(SearchFilter.all);
-    return all
-        ? 'Movie,Series,BoxSet,Person'
-        : filters
-              .map((SearchFilter f) => typeNames[f])
-              .whereType<String>()
-              .join(',');
+    if (all) {
+      return _includeEpisodes
+          ? 'Movie,Series,Episode'
+          : 'Movie,Series,BoxSet,Person';
+    }
+    return filters
+        .map((SearchFilter f) => typeNames[f])
+        .whereType<String>()
+        .join(',');
   }
 
   Future<void> _remember(String term) async {

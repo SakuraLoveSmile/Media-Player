@@ -20,7 +20,10 @@ import 'search_controller.dart';
 /// Library-wide title search (S6): debounced query, type chips, poster grid
 /// and recent terms when the field is empty.
 class SearchPage extends ConsumerStatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.selectionMode = false});
+
+  /// Opt-in picker UI: playable types return directly instead of navigating.
+  final bool selectionMode;
 
   @override
   ConsumerState<SearchPage> createState() => _SearchPageState();
@@ -54,6 +57,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         services.posters,
         store: services.store,
         searchIndex: services.searchIndex,
+        includeEpisodes: widget.selectionMode,
       )..addListener(_onChanged);
       setState(() => _controller = controller);
       await controller.loadHistory();
@@ -89,10 +93,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
     return AppPage(
       title: '搜索',
-      onBack: () => context.pop(),
-      bottomNavigationBar: const AppBottomNav(
-        current: AppNavDestination.search,
-      ),
+      onBack: widget.selectionMode
+          ? () => Navigator.pop(context)
+          : () => context.pop(),
+      bottomNavigationBar: widget.selectionMode
+          ? null
+          : const AppBottomNav(current: AppNavDestination.search),
       child: _fatal != null
           ? _MessageView(message: _fatal!)
           : controller == null || state == null
@@ -116,8 +122,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       controller: _text,
                       autofocus: true,
                       textInputAction: TextInputAction.search,
-                      decoration: const InputDecoration(
-                        hintText: '搜索电影 / 剧集 / 合集 / 演员',
+                      decoration: InputDecoration(
+                        hintText: widget.selectionMode
+                            ? '搜索电影 / 剧集 / 单集'
+                            : '搜索电影 / 剧集 / 合集 / 演员',
                         border: InputBorder.none,
                         icon: Icon(Icons.search),
                       ),
@@ -140,8 +148,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                             (SearchFilter.all, '全部'),
                             (SearchFilter.movies, '电影'),
                             (SearchFilter.series, '剧集'),
-                            (SearchFilter.collections, '合集'),
-                            (SearchFilter.persons, '演员'),
+                            if (widget.selectionMode)
+                              (SearchFilter.episodes, '单集')
+                            else ...[
+                              (SearchFilter.collections, '合集'),
+                              (SearchFilter.persons, '演员'),
+                            ],
                           ])
                         Builder(
                           builder: (BuildContext context) {
@@ -188,6 +200,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     const List<(String, String)> order = <(String, String)>[
       ('Movie', '电影'),
       ('Series', '剧集'),
+      ('Episode', '单集'),
       ('BoxSet', '合集'),
       ('Person', '演员'),
     ];
@@ -213,8 +226,17 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     return groups;
   }
 
-  /// Routes one result to the page that owns its type.
+  /// Returns a playable picker result, or routes ordinary search results.
   void _openItem(MediaItem item) {
+    if (widget.selectionMode) {
+      switch (item.type) {
+        case 'Movie':
+        case 'Series':
+        case 'Episode':
+          Navigator.pop(context, item);
+      }
+      return;
+    }
     switch (item.type) {
       case 'Series':
         context.push(AppRoutes.seriesFor(item.id));
