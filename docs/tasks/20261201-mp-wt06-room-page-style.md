@@ -36,3 +36,10 @@
 - 分支：`feat/20261201-mp-wt06-watch-room-search`
 - 功能提交：`a0fc18f`
 - PR：https://github.com/SakuraLoveSmile/Media-Player/pull/23
+
+## CI 失败修复（2026-12-02）
+
+- `analyze-test`：`test/data/offline/offline_repository_test.dart` 的 “resume refuses another account and redirect never forwards token” 是既有 flake，与本次页面/搜索改动无关——main 的 46258695452（2026-11-29）已以同一报错失败，push 运行 a0fc18f 的 lib/test 与本次一致却通过。
+- 根因：`OfflineRepository.resume` 先判在途传输、后判会话。条目已记为 `failed` 但传输仍在收尾（最后一次 index 写入排队中）的瞬间，换账号重试会被 `_active` 短路成 no-op，既不报错也不重下。
+- 修复：`resume` 改为先判完成、再判会话、最后判在途；用例改为用 `_RenameGate` 卡住含 `"status":"failed"` 的 index 写入，让该窗口确定出现（旧顺序必失败、新顺序必通过）。
+- `android`：`media_kit_libs_android_video` 在 gradle 配置阶段从 GitHub Release 下载 libmpv jar，本次返回 HTTP 618。构建步骤改为只对网络类签名（HTTP 响应码错误/连接重置/超时/ConnectException/SocketTimeoutException/MD5 校验失败）最多重试 3 次，编译与打包错误仍立即失败。
