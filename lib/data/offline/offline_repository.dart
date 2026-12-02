@@ -246,10 +246,13 @@ class OfflineRepository extends ChangeNotifier {
   /// Starts asynchronously; completion/progress are exposed through entries.
   Future<void> resume(String id) async {
     final entry = _find(id);
-    if (_active.containsKey(id) || entry.status == OfflineStatus.complete) {
-      return;
-    }
+    if (entry.status == OfflineStatus.complete) return;
+    // The session check comes before the in-flight shortcut: a transfer that
+    // already marked the entry failed is still releasing (its last index write
+    // is queued) for a moment, and that window must not swallow the account
+    // mismatch — the retry has to report it instead of silently doing nothing.
     if (!canResume(entry)) throw StateError('请登录创建此任务的服务器与账号后继续');
+    if (_active.containsKey(id)) return;
     final transfer = _Transfer();
     _active[id] = transfer;
     entry.status = OfflineStatus.downloading;
