@@ -4,7 +4,10 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_player/core/errors/app_error.dart';
 import 'package:media_player/core/errors/emby_exception.dart';
+import 'package:media_player/data/library/library_search_index.dart';
 import 'package:media_player/data/library/library_service.dart';
+import 'package:media_player/data/library/search_index_entry.dart';
+import 'package:media_player/data/library/search_text_index.dart';
 import 'package:media_player/data/models/items_page.dart';
 import 'package:media_player/data/models/media_item.dart';
 import 'package:media_player/data/storage/key_value_store.dart';
@@ -32,6 +35,48 @@ class GatedLibrary extends FakeLibraryService {
   }
 }
 
+class FakeLibrarySearchIndex implements LibrarySearchIndex {
+  FakeLibrarySearchIndex(this.items);
+
+  final List<MediaItem> items;
+  Object? failure;
+  Completer<List<MediaItem>>? gate;
+  int calls = 0;
+  String? lastQuery;
+  String? lastTypes;
+
+  @override
+  Future<List<MediaItem>> search(
+    String query, {
+    required String types,
+    int limit = 60,
+  }) async {
+    calls++;
+    lastQuery = query;
+    lastTypes = types;
+    if (gate != null) return gate!.future;
+    if (failure != null) throw failure!;
+    final matches = SearchTextIndex(items.map(SearchIndexEntry.fromMediaItem))
+        .search(query, types: types, limit: limit);
+    return matches.map((entry) => entry.toMediaItem()).toList(growable: false);
+  }
+}
+
+class GatedLibrarySearchIndex implements LibrarySearchIndex {
+  final List<Completer<List<MediaItem>>> gates = <Completer<List<MediaItem>>>[];
+
+  @override
+  Future<List<MediaItem>> search(
+    String query, {
+    required String types,
+    int limit = 60,
+  }) {
+    final gate = Completer<List<MediaItem>>();
+    gates.add(gate);
+    return gate.future;
+  }
+}
+
 MediaItem item(String id, String name, {String type = 'Movie'}) {
   return MediaItem(id: id, name: name, type: type);
 }
@@ -48,11 +93,15 @@ void main() {
 
   tearDown(() => controller?.dispose());
 
-  LibrarySearchController build({LibraryService? service}) {
+  LibrarySearchController build({
+    LibraryService? service,
+    LibrarySearchIndex? searchIndex,
+  }) {
     return controller = LibrarySearchController(
       service ?? library,
       FakePosterCache(),
       store: store,
+      searchIndex: searchIndex,
     );
   }
 
@@ -213,6 +262,201 @@ void main() {
 
       expect(search.state.unauthorized, isTrue);
       expect(search.state.error, isNull);
+    });
+  });
+
+  test('local fuzzy hits merge first and keep the fuller server duplicate', () {
+    fakeAsync((async) {
+      final serverShared = MediaItem(
+        id: 'shared',
+        name: '冰海战记',
+        type: 'Series',
+        overview: 'server detail',
+      );
+      library.searchResults = <MediaItem>[
+        item('server-only', '服务器独有'),
+        serverShared,
+      ];
+      final index = FakeLibrarySearchIndex(<MediaItem>[
+        item('shared', '冰海战记', type: 'Series'),
+        item('local-only', '冰海战记 剧场版'),
+      ]);
+      final search = build(searchIndex: index);
+
+      search.setQuery('bhzj');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results.map((result) => result.id), <String>[
+        'shared',
+        'local-only',
+        'server-only',
+      ]);
+      expect(search.state.results.first, same(serverShared));
+      expect(search.state.loading, isFalse);
+      expect(search.state.loaded, isTrue);
+    });
+  });
+
+  test('a slow local index does not block existing server results', () {
+    fakeAsync((async) {
+      library.searchResults = <MediaItem>[item('server', '服务端结果')];
+      final index = GatedLibrarySearchIndex();
+      final search = build(searchIndex: index);
+
+      search.setQuery('冰海');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results.single.id, 'server');
+      expect(search.state.loading, isTrue);
+      expect(search.state.loaded, isFalse);
+
+      index.gates.single.complete(<MediaItem>[item('local', '冰海战记')]);
+      async.flushMicrotasks();
+
+      expect(search.state.results.map((result) => result.id), <String>[
+        'local',
+        'server',
+      ]);
+      expect(search.state.loading, isFalse);
+      expect(search.state.loaded, isTrue);
+    });
+  });
+
+  test('empty server results wait for the local index before no-match', () {
+    fakeAsync((async) {
+      final index = GatedLibrarySearchIndex();
+      final search = build(searchIndex: index);
+
+      search.setQuery('bhzj');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results, isEmpty);
+      expect(search.state.loading, isTrue);
+      expect(search.state.loaded, isFalse);
+      expect(search.state.error, isNull);
+
+      index.gates.single.complete(<MediaItem>[item('local', '冰海战记')]);
+      async.flushMicrotasks();
+
+      expect(search.state.results.single.id, 'local');
+      expect(search.state.loaded, isTrue);
+    });
+  });
+
+  test('local index failure silently degrades to server results', () {
+    fakeAsync((async) {
+      library.searchResults = <MediaItem>[item('server', '服务端结果')];
+      final index = FakeLibrarySearchIndex(<MediaItem>[])
+        ..failure = StateError('index offline');
+      final search = build(searchIndex: index);
+
+      search.setQuery('冰海');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results.single.id, 'server');
+      expect(search.state.error, isNull);
+      expect(search.state.loaded, isTrue);
+    });
+  });
+
+  test('server failure falls back to local fuzzy hits', () {
+    fakeAsync((async) {
+      library.searchFailure = EmbyException(AppErrorCode.networkUnreachable);
+      final index = FakeLibrarySearchIndex(<MediaItem>[item('local', '冰海战记')]);
+      final search = build(searchIndex: index);
+
+      search.setQuery('bhzj');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results.single.id, 'local');
+      expect(search.state.error, isNull);
+      expect(search.state.loaded, isTrue);
+    });
+  });
+
+  test('server failure keeps the original error when local has no hit', () {
+    fakeAsync((async) {
+      library.searchFailure = EmbyException(AppErrorCode.networkUnreachable);
+      final search = build(searchIndex: FakeLibrarySearchIndex(<MediaItem>[]));
+
+      search.setQuery('bhzj');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results, isEmpty);
+      expect(search.state.error, '无法连接服务器，请检查网络');
+      expect(search.state.loaded, isTrue);
+    });
+  });
+
+  test('a stale local answer never overwrites a newer query', () {
+    fakeAsync((async) {
+      final index = GatedLibrarySearchIndex();
+      library.searchResults = <MediaItem>[item('old-server', '旧服务端')];
+      final search = build(searchIndex: index);
+
+      search.setQuery('旧');
+      search.submit();
+      async.flushMicrotasks();
+      library.searchResults = <MediaItem>[item('new-server', '新服务端')];
+      search.setQuery('新');
+      search.submit();
+      async.flushMicrotasks();
+      expect(index.gates, hasLength(2));
+
+      index.gates[1].complete(<MediaItem>[item('new-local', '新本地')]);
+      async.flushMicrotasks();
+      expect(search.state.results.map((result) => result.id), <String>[
+        'new-local',
+        'new-server',
+      ]);
+
+      index.gates[0].complete(<MediaItem>[item('old-local', '旧本地')]);
+      async.flushMicrotasks();
+      expect(search.state.results.map((result) => result.id), <String>[
+        'new-local',
+        'new-server',
+      ]);
+    });
+  });
+
+  test('merged results are capped at 60', () {
+    fakeAsync((async) {
+      library.searchResults = <MediaItem>[item('server', '服务端结果')];
+      final index = FakeLibrarySearchIndex(<MediaItem>[
+        for (var i = 0; i < 70; i++) item('local-$i', '冰海战记 $i'),
+      ]);
+      final search = build(searchIndex: index);
+
+      search.setQuery('冰海');
+      search.submit();
+      async.flushMicrotasks();
+
+      expect(search.state.results, hasLength(60));
+    });
+  });
+
+  test('local search receives the selected type filter', () {
+    fakeAsync((async) {
+      final index = FakeLibrarySearchIndex(<MediaItem>[
+        item('movie', '冰海战记', type: 'Movie'),
+        item('series', '冰海战记', type: 'Series'),
+      ]);
+      final search = build(searchIndex: index);
+
+      search.setQuery('冰海');
+      search.submit();
+      async.flushMicrotasks();
+      search.toggleFilter(SearchFilter.series);
+      async.flushMicrotasks();
+
+      expect(index.lastTypes, 'Series');
+      expect(search.state.results.single.id, 'series');
     });
   });
 

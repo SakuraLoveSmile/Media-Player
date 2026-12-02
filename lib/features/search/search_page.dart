@@ -53,6 +53,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         services.library,
         services.posters,
         store: services.store,
+        searchIndex: services.searchIndex,
       )..addListener(_onChanged);
       setState(() => _controller = controller);
       await controller.loadHistory();

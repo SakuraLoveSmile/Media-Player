@@ -12,6 +12,7 @@ import '../data/cast/dlna_cast_service.dart';
 import '../data/danmaku/danmaku_repository.dart';
 import '../data/endpoints/endpoint_probe.dart';
 import '../data/endpoints/endpoint_resolver.dart';
+import '../data/library/library_search_index.dart';
 import '../data/library/library_service.dart';
 import '../data/library/poster_cache.dart';
 import '../data/livetv/live_tv_service.dart';
@@ -50,12 +51,16 @@ class AppServices {
     this.endpointProbe,
     this.offline,
     this.watchTogether,
+    this.searchIndex,
   });
 
   /// Local media remains available when server restoration fails.
   final OfflineRepository? offline;
 
   final WatchTogetherClient? watchTogether;
+
+  /// Optional local title index; null in lightweight test harnesses.
+  final LibrarySearchIndex? searchIndex;
 
   final AuthService auth;
   final LibraryService library;

@@ -25,6 +25,8 @@ import '../data/danmaku/danmaku_repository.dart';
 import '../data/endpoints/endpoint_probe.dart';
 import '../data/endpoints/endpoint_resolver.dart';
 import '../data/library/library_repository.dart';
+import '../data/library/library_search_index.dart';
+import '../data/library/search_index_store.dart';
 import '../data/library/poster_cache.dart';
 import '../data/livetv/live_tv_repository.dart';
 import '../data/playback/media_kit_engine.dart';
@@ -166,8 +168,19 @@ final bootstrapProvider = FutureProvider<AppServices>((ref) async {
     watchCandidate.dispose();
     // Optional room settings must not block normal login and playback.
   }
+  final searchIndex = CachedLibrarySearchIndex(
+    library: library,
+    store: FileSearchIndexStore(Directory('${support.path}/search_index_v1')),
+    scope: () {
+      final userId = auth.current?.userId;
+      if (userId == null || userId.isEmpty) return '';
+      final serverId = auth.activeServerId;
+      return '$serverId\n$userId';
+    },
+  );
   return AppServices(
     watchTogether: watchTogether,
+    searchIndex: searchIndex,
     offline: offline,
     auth: auth,
     library: library,
