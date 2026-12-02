@@ -18,6 +18,7 @@
   - WAN：公网 HTTPS 直连在 OnePlus 实机验证；0.4.6 同步卡片地址到登录配置，0.4.7 修复 http:// 公网地址导致 PlaybackInfo 301 的播放失败
   - MP-TT01 / MP-WT01：离线下载/播放、MPV 画质设置、自建服务一起看（已合入 main，验证与测试版发布记录见 `docs/tasks/20261114-mp-wt01-watch-together.md`）
   - MP-PC01：播放器横竖屏控件与一起看消息分区已发布 `v0.4.16`；Android 真机与双机联调暂缓（见 `docs/tasks/20261129-mp-pc01-player-controls-layout.md`）
+  - MP-WT06 + MP-SEARCH-CN：一起看房间页卡片化与搜索选片入口、中文/拼音模糊搜索已发布 `v0.4.17`；模糊搜索的真实服务器体验待确认（见 `docs/tasks/20261201-mp-wt06-room-page-style.md`、`docs/tasks/20261201-mp-search-cn-fuzzy.md`）
   - PGS、HDR：待验证
 
 ## 文档
