@@ -76,8 +76,26 @@ jobs:
       - name: Dependencies
         run: flutter pub get
 
+      # media_kit_libs_android_video downloads its libmpv jars from GitHub
+      # Release assets while gradle configures the plugin. A throttled asset
+      # (HTTP 618), a reset connection or a truncated jar used to fail the whole
+      # job, so retry only that transient download: a compile, resource or
+      # packaging error never prints these signatures and still fails at once.
       - name: Build split APKs
-        run: flutter build apk --release --split-per-abi
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/android-build.log"
+          for attempt in 1 2 3; do
+            if flutter build apk --release --split-per-abi 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -qE 'Server returned HTTP response code|Connection reset|Read timed out|Remote end closed|ConnectException|SocketTimeoutException|MD5 verification failed' "$log"; then
+              exit 1
+            fi
+            echo "Transient media_kit jar download failure on attempt ${attempt}; retrying in 15s"
+            sleep 15
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v6
         with:
